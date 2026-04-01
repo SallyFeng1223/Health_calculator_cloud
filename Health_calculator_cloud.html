@@ -1,0 +1,2344 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>體況計算器 (雲端連動版 - 任務導向架構)</title>
+    
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0-beta3/css/all.min.css">
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+    
+    <!-- React 核心庫 -->
+    <script crossorigin src="https://unpkg.com/react@18/umd/react.development.js"></script>
+    <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+    <!-- Babel 編譯器 -->
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+    <style>
+        body { font-family: 'PingFang TC', 'Microsoft JhengHei', sans-serif; }
+        .fade-enter { animation: fadeIn 0.3s ease-in; }
+        @keyframes fadeIn { from { opacity: 0; transform: translateY(-5px); } to { opacity: 1; transform: translateY(0); } }
+        .no-scrollbar::-webkit-scrollbar { display: none; }
+        .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+        .drag-active { border-color: #2873b3; background-color: #f0f7ff; }
+        .loader { border: 4px solid #f3f3f3; border-top: 4px solid #2873b3; border-radius: 50%; width: 40px; height: 40px; animation: spin 1s linear infinite; }
+        @keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
+    </style>
+</head>
+<body class="bg-gray-100">
+
+    <!-- 防護網 1：如果 React 無法啟動，這裡會保留作為除錯提示 -->
+    <div id="root">
+        <div style="padding: 100px 20px; text-align: center; color: #555; font-family: sans-serif;">
+            <div class="loader" style="margin: 0 auto 20px auto;"></div>
+            <h2 style="font-size: 22px; font-weight: bold; margin-bottom: 15px; color: #2873b3;">體況計算器 系統啟動中...</h2>
+            <div style="max-w: 500px; margin: 0 auto; text-align: left; background: white; padding: 20px; border-radius: 8px; box-shadow: 0 2px 10px rgba(0,0,0,0.1);">
+                <p style="margin-bottom: 10px; font-weight: bold; color: #e74c3c;">💡 如果此畫面停留超過 5 秒，代表系統發生嚴重阻礙：</p>
+                <ul style="line-height: 1.6; font-size: 14px;">
+                    <li>1. 您的企業網路可能阻擋了外部腳本 (unpkg.com)，導致 React 核心無法載入。</li>
+                    <li>2. 請確認 GAS 的 <code style="background:#eee;padding:2px 4px;border-radius:4px;">Code.gs</code> 是否正確指向此 HTML 檔案。</li>
+                    <li>3. 請按鍵盤 <strong style="color:#d35400;">F12</strong> 開啟開發者工具，點擊 <strong>Console (主控台)</strong> 查看紅字錯誤訊息。</li>
+                </ul>
+            </div>
+        </div>
+    </div>
+
+    <!-- 引入外部字典檔 -->
+    <?!= include('coding_rules'); ?>
+
+    <!-- 防護網 2：強制設定 presets 確保 Babel 完美相容 -->
+    <script type="text/babel" data-presets="react,env">
+        const { useState, useMemo, useRef, useEffect, Component } = React;
+
+        // ==========================================
+        // 防護罩：React 錯誤邊界 (Error Boundary)
+        // ==========================================
+        class ErrorBoundary extends Component {
+          constructor(props) {
+            super(props);
+            this.state = { hasError: false, error: null, errorInfo: null };
+          }
+          static getDerivedStateFromError(error) {
+            return { hasError: true, error };
+          }
+          componentDidCatch(error, errorInfo) {
+            console.error("React 渲染崩潰:", error, errorInfo);
+            this.setState({ errorInfo });
+          }
+          render() {
+            if (this.state.hasError) {
+              return (
+                <div className="min-h-screen bg-gray-100 p-10 flex flex-col items-center">
+                  <div className="bg-white p-8 rounded-lg shadow-xl max-w-3xl w-full border-t-4 border-red-500">
+                    <h1 className="text-2xl font-bold text-red-600 mb-4 flex items-center gap-2">
+                      <i className="fas fa-exclamation-triangle"></i> 系統渲染發生錯誤
+                    </h1>
+                    <p className="text-gray-700 mb-6">這通常是因為資料庫回傳的資料結構異常，或是畫面預期有值但拿到空值。請提供以下錯誤訊息給開發人員：</p>
+                    <div className="bg-red-50 p-4 rounded text-sm font-mono text-red-800 mb-4 overflow-auto border border-red-200">
+                      {this.state.error && this.state.error.toString()}
+                    </div>
+                    <div className="bg-gray-80 p-4 rounded text-xs font-mono text-gray-600 overflow-auto h-48 border border-gray-200">
+                      {this.state.errorInfo && this.state.errorInfo.componentStack}
+                    </div>
+                  </div>
+                </div>
+              );
+            }
+            return this.props.children; 
+          }
+        }
+
+        const safeCodingRules = typeof codingRules !== 'undefined' && Array.isArray(codingRules) ? codingRules : [];
+
+        // ==========================================
+        // 1. 靜態模擬資料庫 (預設 Fallback)
+        // ==========================================
+        const initialStandardsMapping = [
+          { "險別": "L66", "適用審標": "醫療險", "幾分內不加費": 150, "承保分數上限": 350 },
+          { "險別": "B29", "適用審標": "醫療險", "幾分內不加費": 350, "承保分數上限": 350 },
+          { "險別": "CV3", "適用審標": "醫療險", "幾分內不加費": 350, "承保分數上限": 350 },
+          { "險別": "X94", "適用審標": "醫療險", "幾分內不加費": 350, "承保分數上限": 350 },
+          { "險別": "XB7", "適用審標": "壽險", "幾分內不加費": 350, "承保分數上限": 350 },
+          { "險別": "XB7", "適用審標": "傷害險", "幾分內不加費": 350, "承保分數上限": 350 },
+          { "險別": "XJ2", "適用審標": "壽險", "幾分內不加費": 350, "承保分數上限": 350 },
+          { "險別": "XJ2", "適用審標": "傷害險", "幾分內不加費": 350, "承保分數上限": 350 },
+          { "險別": "CFE", "適用審標": "重疾險", "幾分內不加費": 150, "承保分數上限": 350 },
+          { "險別": "N62", "適用審標": "長照險", "幾分內不加費": 150, "承保分數上限": 350 }
+        ];
+
+        const initialMockDatabase = {
+          "XC98765432": {
+            relations: [
+              { "角色": "被保人", "姓名": "林O華", "身分證": "F223456789", "年齡": "28歲" }
+            ],
+            policies: [
+              { "受編": "XC98765432", "契號": 88889999, "險別": "N62", "險別中文": "真心守護長照終身", "主附約": "主約", "保額": "2000元", "該險別需要體況評估的角色": "被保人" }
+            ],
+            health: [
+              {
+                "ID": "F223456789", "建檔日期": "113/01/10", "種類": "審查", "建檔代碼": "0040", "建檔代碼中文": "發育不良",
+                "症狀狀況描述": "體重過輕，BMI偏低", "除外狀態": "", "體檢要求": "", "病歷要求": "", "醫療險系統評點": 10, "壽險系統評點": 10, "重疾險系統評點": 0, "傷害險系統評點": 0
+              }
+            ],
+            special: [
+              { "檔案號碼": "T111222333", "ID": "F223456789", "體況別": "體況", "建檔代碼": "", "建檔代碼中文": "", "種類": "理賠", "建檔文字": "急性腸胃炎", "內部文字": "住院3天", "建檔日期": "2024-02-15T00:00:00.000", "住院天數": 3, "是否手術": "N", "除外": "N" }
+            ],
+            exams: []
+          },
+          "ZA27592575": {
+            relations: [
+              { "角色": "要保人", "姓名": "郭O妍", "身分證": "U2D1C5E4EC7A21729A", "年齡": "40歲" },
+              { "角色": "被保人", "姓名": "饒O脩", "身分證": "V1B71AF7E1956B39DC", "年齡": "20歲" }
+            ],
+            policies: [
+              { "受編": "ZA27592575", "契號": 52895131, "險別": "L66", "險別中文": "真康順手術醫療終身", "主附約": "主約", "保額": "1000元", "該險別需要體況評估的角色": "被保人" },
+              { "受編": "ZA27592575", "契號": 52895131, "險別": "B29", "險別中文": "真大心住院醫療附約", "主附約": "附約", "保額": "1000元", "該險別需要體況評估的角色": "被保人" },
+              { "受編": "ZA27592575", "契號": 52895131, "險別": "CV3", "險別中文": "新實全心意住院", "主附約": "附約", "保額": "1000元", "該險別需要體況評估的角色": "被保人" },
+              { "受編": "ZA27592575", "契號": 52895131, "險別": "X94", "險別中文": "真大心住院醫療附約", "主附約": "附約", "保額": "1000元", "該險別需要體況評估的角色": "被保人" },
+              { "受編": "ZA27592575", "契號": 52895131, "險別": "XB7", "險別中文": "平安附約", "主附約": "附約", "保額": "100萬元", "該險別需要體況評估的角色": "被保人" },
+              { "受編": "ZA27592575", "契號": 52895131, "險別": "XJ2", "險別中文": "定期壽險附約", "主附約": "附約", "保額": "100萬元", "該險別需要體況評估的角色": "要保人" },
+              { "受編": "ZA27592575", "契號": 52895131, "險別": "CFE", "險別中文": "重大疾病附約", "主附約": "附約", "保額": "100萬元", "該險別需要體況評估的角色": "被保人" }
+            ],
+            health: [
+              { "ID": "V1B71AF7E1956B39DC", "建檔日期": "94/01/17", "種類": "審查", "建檔代碼": "5002", "建檔代碼中文": "高血壓（Hypertension）", "症狀狀況描述": "", "除外狀態": "", "體檢要求": "", "病歷要求": "", "壽險系統評點": 20, "重疾險系統評點": 20, "傷害險系統評點": 0, "醫療險系統評點": 20 },
+              { "ID": "V1B71AF7E1956B39DC", "建檔日期": "112/04/01", "種類": "審查", "建檔代碼": "105C", "建檔代碼中文": "乳癌（Breast Cancer）", "症狀狀況描述": "", "除外狀態": "乳房及相關併發症除外", "體檢要求": "精檢(專科診斷書)", "病歷要求": "有", "壽險系統評點": 100, "重疾險系統評點": 100, "傷害險系統評點": 0, "醫療險系統評點": 100, 
+                "前次醫療險人工評點": 150, "前次醫療險差異原因": "採用法再標準",
+                "前次壽險人工評點": 150, "前次壽險差異原因": "經醫師、科主管或覆核人員視實際評估條件研議" 
+              },
+              { "ID": "U2D1C5E4EC7A21729A", "建檔日期": "113/03/09", "種類": "審查", "建檔代碼": "5002", "建檔代碼中文": "高血壓（Hypertension）", "症狀狀況描述": "", "除外狀態": "", "體檢要求": "", "病歷要求": "", "壽險系統評點": 50, "重疾險系統評點": 50, "傷害險系統評點": 0, "醫療險系統評點": 50,
+                "前次醫療險人工評點": 50, "前次醫療險差異原因": "已確認與公司審標規則一致"
+              },
+              { "ID": "V1B71AF7E1956B39DC", "建檔日期": "103/11/01", "種類": "審查", "建檔代碼": "Y022", "建檔代碼中文": "X光異常", "症狀狀況描述": "", "除外狀態": "", "體檢要求": "", "病歷要求": "", "壽險系統評點": 50, "重疾險系統評點": 0, "傷害險系統評點": 0, "醫療險系統評點": 50 },
+              { "ID": "V1B71AF7E1956B39DC", "建檔日期": "101/02/15", "種類": "理賠", "建檔代碼": "1074A", "建檔代碼中文": "乳腺囊腫", "症狀狀況描述": "", "除外狀態": "", "體檢要求": "", "病歷要求": "", "壽險系統評點": 0, "重疾險系統評點": 0, "傷害險系統評點": 0, "醫療險系統評點": 0 },
+              { "ID": "V1B71AF7E1956B39DC", "建檔日期": "115/03/01", "種類": "體檢", "建檔代碼": "Y023", "建檔代碼中文": "心電圖異常", "症狀狀況描述": "", "除外狀態": "", "體檢要求": "", "病歷要求": "", "壽險系統評點": 0, "重疾險系統評點": 0, "傷害險系統評點": 0, "醫療險系統評點": 0 }
+            ],
+            special: [
+              { "檔案號碼": "U999999999", "ID": "V1B71AF7E1956B39DC", "體況別": "體況", "建檔代碼": "", "建檔代碼中文": "", "種類": "理賠", "建檔文字": "大腸息肉切除", "內部文字": "大腸息肉切除，無惡性發現", "建檔日期": "2023-08-10T00:00:00.000", "住院開始日": "2023-08-08T00:00:00.000", "住院結束日": "2023-08-10T00:00:00.000", "住院天數": 2, "是否手術": "Y", "事故日期": "2023-08-08T00:00:00.000", "除外": "N", "理賠進度": "處理中" },
+              { "檔案號碼": "U888888888", "ID": "V1B71AF7E1956B39DC", "體況別": "體況", "建檔代碼": "", "建檔代碼中文": "", "種類": "審查", "建檔文字": "甲狀腺結節", "內部文字": "門診追蹤，數值邊緣", "建檔日期": "2024-01-15T00:00:00.000", "住院開始日": null, "住院結束日": null, "住院天數": 0, "是否手術": "N", "事故日期": null, "除外": "N", "理賠進度": null }
+            ],
+            exams: [
+              { ID: "V1B71AF7E1956B39DC", 體檢日期: "2025/12/01", 體檢項目: "一般體檢", 體檢院所: "台新醫院", 體檢中文: "乳房超音波", 系統建議分數: { 壽險: 50, 醫療險: 50, 傷害險: 0, 重疾險: 0, 防癌險: 50, 長照險: 0 } },
+              { ID: "V1B71AF7E1956B39DC", 體檢日期: "2025/12/01", 體檢項目: "一般體檢", 體檢院所: "台新醫院", 體檢中文: "體格", 系統建議分數: { 壽險: 50, 醫療險: 100, 傷害險: 0, 重疾險: 75, 防癌險: 0, 長照險: 0 } }
+            ]
+          }
+        };
+
+        const getRoleBadgeColor = (role) => {
+          if(role === '被保人') return 'bg-green-100 text-green-700';
+          if(role === '要保人') return 'bg-purple-100 text-purple-700';
+          return 'bg-gray-200 text-gray-700';
+        };
+
+        const getTimestamp = (dateStr) => {
+            if (!dateStr || dateStr === '-') return 0;
+            let str = String(dateStr).trim();
+            if (str.includes('T')) str = str.split('T')[0];
+            str = str.replace(/\//g, '-');
+            const parts = str.split('-');
+            if (parts.length >= 3) {
+                let year = parseInt(parts[0], 10);
+                if (year < 1911) year += 1911; 
+                const gDateStr = `${year}-${parts[1].padStart(2, '0')}-${parts[2].padStart(2, '0')}`;
+                return new Date(gDateStr).getTime() || 0;
+            }
+            return 0;
+        };
+
+        const formatToYMD = (dateStr) => {
+            if (!dateStr || dateStr === '-') return '-';
+            let str = String(dateStr).trim();
+            if (str.includes('T')) str = str.split('T')[0];
+            str = str.replace(/\//g, '-');
+            
+            const parts = str.split('-');
+            if (parts.length >= 3) {
+                let year = parseInt(parts[0], 10);
+                if (year > 1911) year -= 1911; 
+                return `${year}/${parts[1].padStart(2, '0')}/${parts[2].padStart(2, '0')}`;
+            }
+            return str;
+        };
+
+        const isWithin6Months = (dateStr) => {
+            const ts = getTimestamp(dateStr);
+            if (!ts) return false;
+            const sixMonthsAgo = new Date();
+            sixMonthsAgo.setMonth(sixMonthsAgo.getMonth() - 6);
+            return ts >= sixMonthsAgo.getTime();
+        };
+
+        const getUnderwritingRules = (code, codeName) => {
+          const name = codeName || "";
+          let recordRule = "無";
+          let examRule = "無";
+
+          if (/(癌|腫瘤|惡性|肉瘤|白血病|移植|切除|手術|盲腸炎|闌尾炎)/.test(name)) {
+            recordRule = "有";
+          } else if (/(炎|潰瘍|症候群|異常|糖尿病|痛風|結核|血壓|囊腫|結石|結節|息肉|硬化|狹窄|中風|病態)/.test(name)) {
+            recordRule = "參考";
+          }
+          if (code === "105C") recordRule = "有"; 
+
+          let specialExams = [];
+          if (/(骨折|肺炎|氣胸|結核|脊柱|胸廓|肺|呼吸|咳嗽|X光)/.test(name)) specialExams.push("X光");
+          if (/(肝|膽|HCV)/.test(name)) specialExams.push("肝功能");
+          if (/(腎)/.test(name)) specialExams.push("腎機能");
+          if (/(甲狀腺)/.test(name)) specialExams.push("甲狀腺機能");
+          if (/(心|脈|梗塞|狹窄|動脈|靜脈|WPW)/.test(name)) specialExams.push("心電圖");
+          if (/(囊腫|結石|結節|卵巢|乳腺|子宮|息肉|乳癌)/.test(name)) specialExams.push("超音波");
+
+          if (specialExams.length > 0) {
+            const uniqueExams = Array.from(new Set(specialExams));
+            examRule = `精檢(${uniqueExams.join('、')})`;
+          } else if (/(癌|腫瘤|惡性|肉瘤|白血病|高血壓|糖尿病|中風)/.test(name)) {
+            examRule = "有";
+          } else if (/(異常|病態體|發育不良|侏儒症|巨大症|營養不良)/.test(name)) {
+            examRule = "參考";
+          } else {
+            examRule = "無";
+          }
+
+          const demoReferenceCodes = ["Y016", "Y018", "0030", "0040", "0050"];
+          if (demoReferenceCodes.includes(code)) {
+            examRule = "參考";
+          }
+
+          if (code === "105C" && !examRule.includes("超音波")) examRule = "精檢(超音波)";
+
+          return { examRule, recordRule };
+        };
+
+        const buildDatabase = (relData, polData, healData, specData, examDataRaw) => {
+            const safeRelData = Array.isArray(relData) ? relData : [];
+            const safePolData = Array.isArray(polData) ? polData : [];
+            const safeHealData = Array.isArray(healData) ? healData : [];
+            const safeSpecData = Array.isArray(specData) ? specData : [];
+            const safeExamDataRaw = Array.isArray(examDataRaw) ? examDataRaw : [];
+
+            const examData = safeExamDataRaw.map(e => {
+                const { CaseID, ID, 體檢日期, 體檢項目, 體檢院所, 體檢中文, 項目代碼, 代碼, ...scores } = e || {};
+                return { CaseID, ID, 體檢日期, 體檢項目, 體檢院所, 體檢中文, 系統建議分數: scores || {} };
+            });
+
+            const newDb = {};
+            const allItems = [
+                ...safeRelData, 
+                ...safePolData, 
+                ...safeHealData, 
+                ...safeSpecData, 
+                ...examData
+            ];
+            
+            const allCaseIds = new Set(allItems.map(item => item && item.CaseID).filter(Boolean));
+
+            allCaseIds.forEach(cId => {
+                if (!cId) return;
+                newDb[cId] = {
+                    relations: safeRelData.filter(r => r && r.CaseID === cId).map(({CaseID, ...rest}) => rest),
+                    policies: safePolData.filter(p => p && p.CaseID === cId).map(({CaseID, ...rest}) => rest),
+                    health: safeHealData.filter(h => h && h.CaseID === cId).map(({CaseID, ...rest}) => rest),
+                    special: safeSpecData.filter(s => s && s.CaseID === cId).map(({CaseID, ...rest}) => rest),
+                    exams: examData.filter(ex => ex && ex.CaseID === cId).map(({CaseID, ...rest}) => rest)
+                };
+            });
+            return { newDb, allCaseIds: Array.from(allCaseIds) };
+        };
+
+        const ExamTable = ({ data, requiredScores }) => {
+          const [filterText, setFilterText] = useState("");
+          const [sortConfig, setSortConfig] = useState({ key: '體檢日期', direction: 'descending' });
+          
+          const safeData = Array.isArray(data) ? data : [];
+          const safeScores = Array.isArray(requiredScores) ? requiredScores : [];
+
+          const processedData = useMemo(() => {
+            let sortableItems = [...safeData];
+            if (filterText) sortableItems = sortableItems.filter(item => item && item.體檢中文 && item.體檢中文.toLowerCase().includes(filterText.toLowerCase()));
+            
+            sortableItems.sort((a, b) => {
+              let cmp = 0;
+              if (sortConfig.key) {
+                  let valA = a[sortConfig.key];
+                  let valB = b[sortConfig.key];
+                  
+                  if (sortConfig.key.includes('日期')) {
+                      valA = getTimestamp(valA);
+                      valB = getTimestamp(valB);
+                  } else {
+                      valA = valA || "";
+                      valB = valB || "";
+                  }
+                  
+                  if (valA < valB) cmp = -1;
+                  if (valA > valB) cmp = 1;
+                  
+                  if (sortConfig.direction === 'descending') cmp *= -1;
+              }
+
+              if (cmp === 0 && sortConfig.key === '體檢日期') {
+                  const itemA = a['體檢項目'] || "";
+                  const itemB = b['體檢項目'] || "";
+                  if (itemA < itemB) return 1;  
+                  if (itemA > itemB) return -1; 
+              }
+              
+              return cmp;
+            });
+            
+            return sortableItems;
+          }, [safeData, filterText, sortConfig]);
+
+          const requestSort = (key) => {
+            let direction = 'ascending';
+            if (sortConfig && sortConfig.key === key && sortConfig.direction === 'ascending') direction = 'descending';
+            setSortConfig({ key, direction });
+          };
+
+          return (
+            <div className="mb-8 rounded-lg overflow-hidden shadow-sm border border-gray-300 bg-white">
+              <div className="bg-blue-600 text-white px-4 py-2 font-bold text-lg flex justify-between items-center">
+                <span>體檢資料(半年內所有體檢項目)</span>
+                <div className="flex items-center bg-white rounded px-2 py-1 shadow-inner text-sm font-normal">
+                  <i className="fas fa-search text-gray-400 mr-2"></i>
+                  <input type="text" placeholder="篩選體檢中文..." className="text-gray-800 outline-none border-none bg-transparent w-40" value={filterText} onChange={(e) => setFilterText(e.target.value)} />
+                  {filterText && <button onClick={() => setFilterText("")} className="text-gray-400 hover:text-gray-600 ml-1"><i className="fas fa-times-circle"></i></button>}
+                </div>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-sm border-collapse min-w-[800px]">
+                  <thead className="bg-gray-500 text-white">
+                    <tr>
+                      <th rowSpan="2" onClick={() => requestSort('體檢日期')} className="px-4 py-2 border-r border-gray-400 font-bold text-center cursor-pointer hover:bg-gray-600 whitespace-nowrap w-32">體檢日期 <i className="fas fa-sort ml-1 opacity-50"></i></th>
+                      <th rowSpan="2" onClick={() => requestSort('體檢項目')} className="px-4 py-2 border-r border-gray-400 font-bold text-center cursor-pointer hover:bg-gray-600 whitespace-nowrap w-32">體檢項目 <i className="fas fa-sort ml-1 opacity-50"></i></th>
+                      <th rowSpan="2" className="px-4 py-2 border-r border-gray-400 font-bold text-center whitespace-nowrap w-48">體檢院所</th>
+                      <th rowSpan="2" onClick={() => requestSort('體檢中文')} className="px-4 py-2 border-r border-gray-400 font-bold text-center cursor-pointer hover:bg-gray-600">體檢中文 <i className="fas fa-sort ml-1 opacity-50"></i></th>
+                      <th colSpan={Math.max(safeScores.length, 1)} className="px-4 py-1.5 font-bold text-center border-b border-gray-400 whitespace-nowrap">系統建議分數</th>
+                    </tr>
+                    <tr>
+                      {safeScores.length > 0 ? safeScores.map(type => <th key={type} className="px-2 py-1.5 text-xs text-center border-r border-gray-400 bg-gray-600 whitespace-nowrap">{type}</th>) : <th className="px-2 py-1.5 text-xs text-center bg-gray-600 text-gray-300 font-normal italic whitespace-nowrap">無須評估</th>}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {processedData.length === 0 ? (
+                      <tr><td colSpan={4 + Math.max(safeScores.length, 1)} className="px-4 py-8 text-center text-gray-500">尚無半年內體檢資料</td></tr>
+                    ) : (
+                      processedData.map((row, idx) => (
+                        <tr key={idx} className="border-b border-gray-200 hover:bg-gray-50 bg-white text-gray-800 transition-colors">
+                          <td className="px-4 py-3 text-center border-r border-gray-200 font-mono">{formatToYMD(row.體檢日期)}</td>
+                          <td className="px-4 py-3 text-center border-r border-gray-200 font-mono font-bold text-blue-800">{row.體檢項目}</td>
+                          <td className="px-4 py-3 text-center border-r border-gray-200">{row.體檢院所}</td>
+                          <td className="px-4 py-3 border-r border-gray-200 font-medium">{row.體檢中文}</td>
+                          {safeScores.length > 0 ? safeScores.map(type => <td key={type} className="px-2 py-3 text-center font-bold text-blue-700 border-r border-gray-200 bg-blue-50/30">{row.系統建議分數 && row.系統建議分數[type] !== undefined && row.系統建議分數[type] !== '' ? row.系統建議分數[type] : '-'}</td>) : <td className="px-2 py-3 text-center text-gray-400">-</td>}
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          );
+        };
+
+        const SmartCodeInput = ({ codingRules, onAssign }) => {
+            const [inputValue, setInputValue] = useState("");
+            const safeRules = Array.isArray(codingRules) ? codingRules : [];
+
+            const handleAssign = (e) => {
+                if (e) e.preventDefault(); 
+                
+                const rawCodes = inputValue.split(/[,，;、\s]+/).map(c => c.trim()).filter(Boolean);
+                
+                if (rawCodes.length === 0) {
+                    alert("請輸入疾病代碼 (例如: 105C, 5002)");
+                    return;
+                }
+
+                const matchedTags = [];
+
+                rawCodes.forEach(code => {
+                    const found = safeRules.find(r => String(r.建檔代碼).toUpperCase() === String(code).toUpperCase());
+                    if (found) {
+                        matchedTags.push({ code: found.建檔代碼, name: found.建檔中文 });
+                    } else {
+                        matchedTags.push({ code: String(code).toUpperCase(), name: "自訂新增疾病" });
+                    }
+                });
+
+                const uniqueTags = Array.from(new Map(matchedTags.map(item => [item.code, item])).values());
+
+                onAssign(uniqueTags);
+                setInputValue("");
+            };
+
+            return (
+                <div className="flex items-center justify-center gap-2">
+                    <input
+                        type="text"
+                        className="border border-orange-400 rounded px-2 py-1.5 w-40 outline-none focus:ring-2 focus:ring-orange-500 text-sm shadow-sm placeholder-gray-400 font-mono tracking-wider"
+                        placeholder="如: 105C, 5002"
+                        value={inputValue}
+                        onChange={(e) => setInputValue(e.target.value)}
+                        onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                                e.preventDefault();
+                                handleAssign();
+                            }
+                        }}
+                    />
+                    <button 
+                        type="button"
+                        onClick={handleAssign} 
+                        className="bg-orange-500 text-white px-3 py-1.5 rounded text-sm font-bold hover:bg-orange-600 shadow-sm transition-colors flex-shrink-0"
+                    >
+                        歸戶
+                    </button>
+                </div>
+            );
+        };
+
+        function UnderwritingApp() {
+          const [isLoading, setIsLoading] = useState(false); 
+
+          const [appDb, setAppDb] = useState(initialMockDatabase || {});
+          const [appStandards, setAppStandards] = useState(initialStandardsMapping || []);
+
+          const [step, setStep] = useState(1);
+          const [caseId, setCaseId] = useState("XC98765432");
+          
+          const [currentCase, setCurrentCase] = useState(initialMockDatabase["XC98765432"] || null);
+          const [activeRoleId, setActiveRoleId] = useState(initialMockDatabase["XC98765432"]?.relations?.[0]?.身分證 || "");
+          
+          const [healthRecordsState, setHealthRecordsState] = useState(initialMockDatabase["XC98765432"]?.health || []);
+          const [specialRecordsState, setSpecialRecordsState] = useState(initialMockDatabase["XC98765432"]?.special || []);
+          
+          const [manualScoreData, setManualScoreData] = useState({});
+          const [expandedPolicies, setExpandedPolicies] = useState({});
+
+          const [expandedGroups, setExpandedGroups] = useState({});
+          const [editingIndex, setEditingIndex] = useState(null);
+          const [editValue, setEditValue] = useState("");
+
+          const [standardImageModal, setStandardImageModal] = useState(false);
+          const [nonHealthModalOpen, setNonHealthModalOpen] = useState(false);
+          const [specialSettingModalOpen, setSpecialSettingModalOpen] = useState(false);
+          const [dataModalOpen, setDataModalOpen] = useState(false); 
+
+          const [isCompleted, setIsCompleted] = useState(false);
+
+          const [isAddModalOpen, setIsAddModalOpen] = useState(false);
+          const [addSearchText, setAddSearchText] = useState("");
+          const [addSelectedCode, setAddSelectedCode] = useState(null);
+          const [addInternalText, setAddInternalText] = useState("");
+          const [isDropdownOpen, setIsDropdownOpen] = useState(false);
+
+          const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
+          const [recordToDeleteIndex, setRecordToDeleteIndex] = useState(null);
+          const [deleteReason, setDeleteReason] = useState("");
+
+          const [isDragging, setIsDragging] = useState(false); 
+
+          const [diffReasonModal, setDiffReasonModal] = useState({ isOpen: false, code: null, type: null, currentData: null });
+
+          const searchInputRef = useRef(null);
+
+          // 載入 Google Sheets API 資料
+          useEffect(() => {
+            if (typeof google !== 'undefined' && google.script && google.script.run) {
+              setIsLoading(true);
+              google.script.run
+                .withSuccessHandler((data) => {
+                  try {
+                    if (!data) throw new Error("後端未回傳任何資料。");
+                    
+                    const newStandards = Array.isArray(data['商品規則_Standards']) ? data['商品規則_Standards'] : [];
+                    const relData = Array.isArray(data['關係人_Relations']) ? data['關係人_Relations'] : [];
+                    const polData = Array.isArray(data['保單_Policies']) ? data['保單_Policies'] : [];
+                    const healData = Array.isArray(data['健康歷程_Health']) ? data['健康歷程_Health'] : [];
+                    const specData = Array.isArray(data['特殊紀錄_Special']) ? data['特殊紀錄_Special'] : [];
+                    const examDataRaw = Array.isArray(data['體檢_Exams']) ? data['體檢_Exams'] : [];
+
+                    if (newStandards.length === 0 || relData.length === 0) {
+                      throw new Error("找不到重要工作表資料，請確認 Google Sheet 的頁籤名稱是否完全吻合。");
+                    }
+
+                    const { newDb, allCaseIds } = buildDatabase(relData, polData, healData, specData, examDataRaw);
+                    
+                    setAppStandards(newStandards);
+                    setAppDb(newDb);
+
+                    const targetCaseId = newDb["XC98765432"] ? "XC98765432" : allCaseIds[0];
+                    if (targetCaseId && newDb[targetCaseId]) {
+                      setCaseId(targetCaseId);
+                      setCurrentCase(newDb[targetCaseId]);
+                      
+                      const defaultRole = newDb[targetCaseId].relations?.[0]?.身分證 || '';
+                      setActiveRoleId(defaultRole);
+                      
+                      setHealthRecordsState(newDb[targetCaseId].health || []);
+                      setSpecialRecordsState(newDb[targetCaseId].special || []);
+                    }
+                  } catch (e) {
+                    console.error(e);
+                    alert("資料庫解析失敗：" + e.message + "\n\n系統將切換為預設展示資料。");
+                  } finally {
+                    setIsLoading(false);
+                  }
+                })
+                .withFailureHandler((err) => {
+                  console.error(err);
+                  alert("無法連接到 Google Sheet 資料庫：" + err.message + "\n請確認已新增部署。");
+                  setIsLoading(false);
+                })
+                .getSpreadsheetData();
+            } else {
+              console.log("目前為 Local 開發模式，使用系統預設 MockData");
+            }
+          }, []);
+
+          useEffect(() => {
+            const handleClickOutside = (event) => {
+              if (searchInputRef.current && !searchInputRef.current.contains(event.target)) {
+                setIsDropdownOpen(false);
+              }
+            };
+            document.addEventListener("mousedown", handleClickOutside);
+            return () => document.removeEventListener("mousedown", handleClickOutside);
+          }, []);
+
+          const filteredRulesForAdd = useMemo(() => {
+            if (!addSearchText) return safeCodingRules.slice(0, 50);
+            const lowerSearch = addSearchText.toLowerCase();
+            return safeCodingRules.filter(rule => 
+              String(rule?.建檔代碼 || '').toLowerCase().includes(lowerSearch) || 
+              String(rule?.建檔中文 || '').toLowerCase().includes(lowerSearch) ||
+              (rule?.關鍵字 && String(rule.關鍵字).toLowerCase().includes(lowerSearch))
+            ).slice(0, 50);
+          }, [addSearchText]);
+
+          const handleSelectCode = (rule) => {
+            if (!rule) return;
+            setAddSelectedCode({ code: rule.建檔代碼, name: rule.建檔中文 });
+            setAddSearchText(`${rule.建檔代碼} - ${rule.建檔中文}`);
+            setAddInternalText(rule.建檔中文); 
+            setIsDropdownOpen(false);
+          };
+
+          const handleSaveNewRecord = () => {
+            if (!addSelectedCode) {
+              alert("請先選擇審標代碼！");
+              return;
+            }
+            
+            const today = new Date();
+            const formattedDate = `${today.getFullYear()}-${String(today.getMonth()+1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}T00:00:00.000`;
+
+            const newRecord = {
+                "檔案號碼": `MANUAL_${Math.floor(Math.random()*10000)}`, 
+                "ID": activeRoleId,
+                "體況別": "體況",
+                "建檔代碼": addSelectedCode.code,
+                "建檔代碼中文": addSelectedCode.name,
+                "種類": "審查", 
+                "建檔文字": addSelectedCode.name, 
+                "內部文字": addInternalText,      
+                "建檔日期": formattedDate,
+                "住院開始日": null,
+                "住院結束日": null,
+                "住院天數": null,
+                "是否手術": "N",
+                "事故日期": null,
+                "除外": "N",
+                "理賠進度": null,
+                "isManuallyCorrected": true
+            };
+
+            setSpecialRecordsState(prev => [newRecord, ...(Array.isArray(prev) ? prev : [])]);
+            
+            setIsAddModalOpen(false);
+            setAddSearchText("");
+            setAddSelectedCode(null);
+            setAddInternalText("");
+          };
+
+          const handleSearch = (overrideId) => {
+            const targetId = typeof overrideId === 'string' ? overrideId : caseId;
+            const data = (appDb || {})[targetId]; 
+            if (data) {
+              setCaseId(targetId); 
+              setCurrentCase(data);
+              setActiveRoleId(data.relations?.[0]?.身分證 || ''); 
+              setHealthRecordsState(Array.isArray(data.health) ? data.health : []);
+              setSpecialRecordsState(Array.isArray(data.special) ? data.special : []);            
+              setManualScoreData({}); 
+              setExpandedPolicies({}); 
+              setExpandedGroups({});  
+              setIsCompleted(false);             
+              setStep(1);                               
+            } else {
+              alert(`查無受理編號 [${targetId}] 的案件資料，請確認資料庫中是否存在！`);
+            }
+          };
+
+          const handleCompleteScoring = () => {
+             alert("客戶體況已完成評點\n(資料已鎖定並同步寫回核心系統庫)");
+             setIsCompleted(true);
+          };
+
+          const exportTemplate = () => {
+            const wb = XLSX.utils.book_new();
+            const safeAppStandards = Array.isArray(appStandards) ? appStandards : [];
+            const wsStandards = XLSX.utils.json_to_sheet(safeAppStandards);
+            XLSX.utils.book_append_sheet(wb, wsStandards, "商品規則_Standards");
+
+            let relations = [], policies = [], health = [], special = [], exams = [];
+            
+            Object.keys(appDb || {}).forEach(caseId => {
+                const c = appDb[caseId] || {};
+                (Array.isArray(c.relations) ? c.relations : []).forEach(r => relations.push({ CaseID: caseId, ...r }));
+                (Array.isArray(c.policies) ? c.policies : []).forEach(p => policies.push({ CaseID: caseId, ...p }));
+                (Array.isArray(c.health) ? c.health : []).forEach(h => health.push({ CaseID: caseId, ...h }));
+                (Array.isArray(c.special) ? c.special : []).forEach(s => special.push({ CaseID: caseId, ...s }));
+                (Array.isArray(c.exams) ? c.exams : []).forEach(e => {
+                    exams.push({
+                        CaseID: caseId,
+                        ID: e.ID, 體檢日期: e.體檢日期, 體檢項目: e.體檢項目, 體檢院所: e.體檢院所, 體檢中文: e.體檢中文,
+                        ...(e.系統建議分數 || {})
+                    });
+                });
+            });
+
+            XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(relations), "關係人_Relations");
+            XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(policies), "保單_Policies");
+            XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(health), "健康歷程_Health");
+            XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(special), "特殊紀錄_Special");
+            XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(exams), "體檢_Exams");
+
+            XLSX.writeFile(wb, "Underwriting_TestData.xlsx");
+          };
+
+          const processFile = (file) => {
+              if (!file || (!file.name.endsWith('.xlsx') && !file.name.endsWith('.xls'))) {
+                  alert("僅支援上傳 .xlsx 或 .xls 格式的 Excel 測試資料檔！");
+                  return;
+              }
+
+              const reader = new FileReader();
+              reader.onload = (e) => {
+                  try {
+                      const data = new Uint8Array(e.target.result);
+                      const workbook = XLSX.read(data, {type: 'array'});
+                      
+                      const getSheetData = (name) => workbook.Sheets[name] ? XLSX.utils.sheet_to_json(workbook.Sheets[name]) : [];
+
+                      const newStandards = getSheetData("商品規則_Standards");
+                      const relData = getSheetData("關係人_Relations");
+                      const polData = getSheetData("保單_Policies");
+                      const healData = getSheetData("健康歷程_Health");
+                      const specData = getSheetData("特殊紀錄_Special");
+                      const examDataRaw = getSheetData("體檢_Exams");
+
+                      if (!Array.isArray(newStandards) || newStandards.length === 0 || !Array.isArray(relData) || relData.length === 0) {
+                          throw new Error("找不到必要的工作表 (商品規則_Standards 或 關係人_Relations)，請確認是否為單一的 Excel 檔案。");
+                      }
+
+                      const { newDb, allCaseIds } = buildDatabase(relData, polData, healData, specData, examDataRaw);
+
+                      setAppStandards(newStandards);
+                      setAppDb(newDb);
+                      
+                      if (newDb[caseId]) {
+                          const newData = newDb[caseId];
+                          setCurrentCase(newData);
+                          setActiveRoleId(newData.relations?.[0]?.身分證 || '');
+                          setHealthRecordsState(Array.isArray(newData.health) ? newData.health : []);
+                          setSpecialRecordsState(Array.isArray(newData.special) ? newData.special : []);
+                          setManualScoreData({});
+                          setExpandedPolicies({});
+                          setExpandedGroups({});
+                          setIsCompleted(false);
+                          setStep(1);
+                          alert("Excel 測試資料匯入成功！已為您重新載入當前案件。");
+                      } else {
+                          const firstNewCaseId = allCaseIds[0];
+                          if (firstNewCaseId) {
+                              const newData = newDb[firstNewCaseId];
+                              setCaseId(firstNewCaseId);
+                              setCurrentCase(newData);
+                              setActiveRoleId(newData.relations?.[0]?.身分證 || '');
+                              setHealthRecordsState(Array.isArray(newData.health) ? newData.health : []);
+                              setSpecialRecordsState(Array.isArray(newData.special) ? newData.special : []);
+                              setManualScoreData({});
+                              setExpandedPolicies({});
+                              setExpandedGroups({});
+                              setIsCompleted(false);
+                              setStep(1);
+                              alert(`Excel 測試資料匯入成功！已為您自動載入新案件：${firstNewCaseId}`);
+                          }
+                      }
+                      setDataModalOpen(false);
+
+                  } catch (err) {
+                      console.error(err);
+                      alert("Excel 解析失敗：" + err.message);
+                  }
+              };
+              reader.readAsArrayBuffer(file); 
+          };
+
+          const handleDragOver = (e) => {
+              e.preventDefault();
+              setIsDragging(true);
+          };
+
+          const handleDragLeave = (e) => {
+              e.preventDefault();
+              setIsDragging(false);
+          };
+
+          const handleDrop = (e) => {
+              e.preventDefault();
+              setIsDragging(false);
+              const file = e.dataTransfer.files[0];
+              processFile(file);
+          };
+
+          const safeHealthRecords = Array.isArray(healthRecordsState) ? healthRecordsState : [];
+          const safeSpecialRecords = Array.isArray(specialRecordsState) ? specialRecordsState : [];
+
+          const currentHealthRecords = safeHealthRecords.filter(r => r && r.ID === activeRoleId);
+          const currentSpecialRecords = safeSpecialRecords.filter(r => r && r.ID === activeRoleId);
+          
+          const currentExams = (currentCase?.exams && Array.isArray(currentCase.exams) ? currentCase.exams : []).filter(r => r && r.ID === activeRoleId && isWithin6Months(r.體檢日期));
+
+          const requiredScoreTypes = useMemo(() => {
+            const typesSet = new Set();
+            if (!currentCase || !Array.isArray(currentCase.policies)) return [];
+            
+            currentCase.policies.forEach(policy => {
+              if(!policy) return;
+              const mappings = (Array.isArray(appStandards) ? appStandards : []).filter(m => m && m.險別 === policy.險別); 
+              mappings.forEach(m => {
+                  if(m && m.適用審標) typesSet.add(m.適用審標);
+              });
+            });
+            const order = ["壽險", "醫療險", "傷害險", "重疾險", "防癌險", "長照險"];
+            return order.filter(t => typesSet.has(t));
+          }, [currentCase, appStandards]);
+
+          const togglePolicy = (code) => setExpandedPolicies(prev => ({ ...prev, [code]: !prev[code] }));
+          
+          const updateManualScoreData = (code, scoreType, field, val, currentDerivedData) => {
+            const key = `${code}_${scoreType}`;
+            setManualScoreData(prev => {
+              const existing = prev[key] || {};
+              return {
+                ...prev,
+                [key]: {
+                  type: existing.type || currentDerivedData?.type || '數值',
+                  value: existing.value !== undefined ? existing.value : (currentDerivedData?.value !== undefined ? currentDerivedData.value : ''),
+                  reason: existing.reason !== undefined ? existing.reason : (currentDerivedData?.reason || ''),
+                  [field]: val
+                }
+              };
+            });
+          };
+
+          const inboxRecords = currentSpecialRecords.filter(r => r && !r.建檔代碼);
+          
+          const handleInboxAssignMultiple = (recordIndex, selectedTags) => {
+            if (!Array.isArray(selectedTags) || selectedTags.length === 0) {
+                alert("請至少指派一個疾病分類");
+                return;
+            }
+            
+            setSpecialRecordsState(prev => {
+              const newState = [...(Array.isArray(prev) ? prev : [])];
+              const targetRecord = inboxRecords[recordIndex];
+              if(!targetRecord) return newState;
+              
+              let realIndex = newState.findIndex(r => r === targetRecord);
+              if (realIndex === -1) {
+                  realIndex = newState.findIndex(r => r && r.檔案號碼 === targetRecord.檔案號碼 && r.建檔日期 === targetRecord.建檔日期 && r.建檔文字 === targetRecord.建檔文字);
+              }
+              
+              if (realIndex > -1) {
+                newState.splice(realIndex, 1);
+                
+                const duplicatedRecords = selectedTags.map(tag => ({
+                  ...targetRecord,
+                  建檔代碼: tag.code,
+                  建檔代碼中文: tag.name,
+                  isManuallyCorrected: true
+                }));
+                
+                newState.push(...duplicatedRecords);
+              } else {
+                 console.error("系統無法定位原始紀錄", targetRecord);
+                 alert("系統錯誤：找不到對應的原始紀錄，請重新整理後再試");
+              }
+              return newState;
+            });
+          };
+
+          const groupedRecords = currentSpecialRecords.filter(r => r && r.建檔代碼);
+          const allCodes = [ 
+            ...currentHealthRecords.map(r => r && r.建檔代碼).filter(Boolean), 
+            ...groupedRecords.map(r => r && r.建檔代碼).filter(Boolean) 
+          ];
+          const uniqueCodes = Array.from(new Set(allCodes));
+          
+          const toggleGroup = (code) => setExpandedGroups(prev => ({ ...prev, [code]: !prev[code] }));
+          
+          const isAllExpanded = uniqueCodes.length > 0 && uniqueCodes.every(code => expandedGroups[code]);
+          const handleToggleAllGroups = () => {
+              const newState = !isAllExpanded;
+              const newGroups = { ...expandedGroups };
+              uniqueCodes.forEach(code => {
+                  newGroups[code] = newState;
+              });
+              setExpandedGroups(newGroups);
+          };
+
+          const handleDescChange = (code, value) => {
+            const codeStr = String(code);
+            setHealthRecordsState(prev => {
+              const newState = [...(Array.isArray(prev) ? prev : [])];
+              const idx = newState.findIndex(r => r && r.ID === activeRoleId && String(r.建檔代碼) === codeStr);
+              if (idx > -1) {
+                newState[idx] = { ...newState[idx], 症狀狀況描述: value, isManuallyEdited: true };
+              } else {
+                const foundRule = safeCodingRules.find(c => c && String(c.建檔代碼) === codeStr);
+                newState.push({
+                  ID: activeRoleId, 建檔代碼: codeStr, 
+                  建檔代碼中文: foundRule ? foundRule.建檔中文 : "未命名",
+                  症狀狀況描述: value,
+                  isManuallyEdited: true
+                });
+              }
+              return newState;
+            });
+          };
+
+          const handleSaveCorrection = (recordOriginalIndex) => {
+            if (!editValue) return alert("不可為空");
+            
+            const rawCodes = String(editValue).split(/[,，;、\s]+/).map(c => c.trim()).filter(Boolean);
+            
+            if (rawCodes.length === 0) {
+                alert("請輸入疾病代碼 (例如: 105C, 5002)");
+                return;
+            }
+
+            setSpecialRecordsState(prev => {
+              const newState = [...(Array.isArray(prev) ? prev : [])];
+              const targetRecord = newState[recordOriginalIndex];
+              
+              if (!targetRecord) return newState;
+
+              newState.splice(recordOriginalIndex, 1);
+              
+              const matchedTags = [];
+              rawCodes.forEach(code => {
+                  const found = safeCodingRules.find(r => r && String(r.建檔代碼).toUpperCase() === String(code).toUpperCase());
+                  if (found) {
+                      matchedTags.push({ code: found.建檔代碼, name: found.建檔中文 });
+                  } else {
+                      matchedTags.push({ code: String(code).toUpperCase(), name: "自訂新增疾病" });
+                  }
+              });
+
+              const uniqueTags = Array.from(new Map(matchedTags.map(item => [item.code, item])).values());
+
+              const duplicatedRecords = uniqueTags.map(tag => ({
+                  ...targetRecord,
+                  建檔代碼: tag.code,
+                  建檔代碼中文: tag.name,
+                  isManuallyCorrected: true
+              }));
+              
+              newState.push(...duplicatedRecords);
+              return newState;
+            });
+            setEditingIndex(null);
+          };
+
+          const sortedGroups = useMemo(() => {
+            if (!Array.isArray(uniqueCodes)) return [];
+            
+            return uniqueCodes.map(code => {
+              const codeStr = String(code);
+              
+              const hRecordsForGroup = currentHealthRecords.filter(r => r && String(r.建檔代碼) === codeStr);
+              const primaryHRecord = hRecordsForGroup[0];
+              
+              let codeName = "未命名";
+              if (primaryHRecord) {
+                 codeName = primaryHRecord.建檔代碼中文 || "未命名";
+              } else {
+                 const foundRule = safeCodingRules.find(c => c && String(c.建檔代碼) === codeStr);
+                 if (foundRule) codeName = foundRule.建檔中文 || "未命名";
+              }
+              
+              const displayCode = code;
+              const rawSRecords = groupedRecords.filter(r => r && String(r.建檔代碼) === codeStr);
+                  
+              const sRecords = [...rawSRecords].sort((a, b) => {
+                  const tsA = getTimestamp(a && a.建檔日期);
+                  const tsB = getTimestamp(b && b.建檔日期);
+                  if (tsA !== tsB) return tsA > tsB ? -1 : 1; 
+                  
+                  const accA = getTimestamp(a && a.事故日期);
+                  const accB = getTimestamp(b && b.事故日期);
+                  if (accA !== accB) return accA > accB ? -1 : 1; 
+                  
+                  const codeA = (a && a.建檔代碼) || "";
+                  const codeB = (b && b.建檔代碼) || "";
+                  if (codeA !== codeB) return codeA < codeB ? -1 : 1; 
+                  
+                  return 0;
+              });
+
+              const maxRecordDate = sRecords.length > 0 ? sRecords[0].建檔日期 : "";
+              const maxAccidentDate = sRecords.reduce((max, r) => (getTimestamp(r && r.事故日期) > getTimestamp(max) ? (r && r.事故日期 || max) : max), "");
+
+              const validDates = sRecords.map(r => r && r.建檔日期).filter(Boolean).sort((a, b) => getTimestamp(a) - getTimestamp(b));
+              const validAccidents = sRecords.map(r => r && (r.事故日期 || r.住院開始日)).filter(Boolean).sort((a, b) => getTimestamp(a) - getTimestamp(b));
+              const dates = {
+                  first: validDates.length > 0 ? formatToYMD(validDates[0]) : '-',
+                  last: validDates.length > 0 ? formatToYMD(validDates[validDates.length - 1]) : '-',
+                  accident: validAccidents.length > 0 ? formatToYMD(validAccidents[validAccidents.length - 1]) : '-'
+              };
+              
+              let hasTraumaExcl = false;
+              let hasMedicalExcl = false;
+              const traumaCodes = ['0110', '0111', '0112', '0113', '0114', '0115', '0120', '0132', '0133', '0141', '0150'];
+              
+              sRecords.forEach(r => {
+                  if (r && r.除外 === 'Y') {
+                      const isTrauma = traumaCodes.includes(r.建檔代碼) || /(外傷|骨折|腦震盪|燙傷|脫臼|挫傷)/.test(r.建檔代碼中文 || r.建檔文字 || "");
+                      if (isTrauma) {
+                          hasTraumaExcl = true;
+                      } else {
+                          hasMedicalExcl = true;
+                      }
+                  }
+              });
+
+              let dynamicExclusionText = "--";
+              if (hasTraumaExcl && hasMedicalExcl) {
+                  dynamicExclusionText = "醫療險/機能除外"; 
+              } else if (hasMedicalExcl) {
+                  dynamicExclusionText = "醫療險除外";
+               } else if (hasTraumaExcl) {
+                  dynamicExclusionText = "機能除外";
+              }
+
+              const { examRule: dynamicExamRule, recordRule: dynamicRecordRule } = getUnderwritingRules(codeStr, codeName);
+
+              let exclusionText = dynamicExclusionText;
+              let examRule = dynamicExamRule;
+              let recordRule = dynamicRecordRule;
+
+              if (primaryHRecord) {
+                  if (primaryHRecord.除外狀態) exclusionText = primaryHRecord.除外狀態;
+                  if (primaryHRecord.體檢要求) examRule = primaryHRecord.體檢要求;
+                  if (primaryHRecord.病歷要求) recordRule = primaryHRecord.病歷要求;
+              }
+
+              let suggestedDescription = "";
+              const latestRecord = sRecords[0]; 
+              const latestDateStr = dates.last !== '-' ? dates.last : '無紀錄';
+
+              if (String(codeStr).startsWith('Y')) {
+                  if (latestRecord) {
+                      const latestResult = latestRecord.檢驗結果 || latestRecord.內部文字 || '數值異常';
+                      let desc = `最新體檢異常：${latestDateStr} (${latestResult})`;
+
+                      const historyRecords = sRecords.slice(1);
+                      if (historyRecords.length > 0) {
+                          desc += `\n歷程 (歷史異常共 ${historyRecords.length} 次)：`;
+                          historyRecords.forEach(r => {
+                              const rDate = formatToYMD(r && r.建檔日期);
+                              const rResult = (r && (r.檢驗結果 || r.內部文字)) || '數值異常';
+                              desc += `\n• ${rDate}：(${rResult})`;
+                          });
+                      } else {
+                          desc += `\n歷程：無其他歷史異常紀錄`;
+                      }
+                      suggestedDescription = desc;
+                  } else {
+                      suggestedDescription = "尚無詳細體檢異常紀錄。";
+                  }
+              } else {
+                  suggestedDescription = "";
+              }
+
+              const combinedAISummary = hRecordsForGroup.map(r => r && r.AI疾病摘要).filter(Boolean).join('\n---\n');
+              const targetCodeForDesc = code;
+
+              return {
+                  code, hRecordsForGroup, primaryHRecord, codeName, displayCode,
+                  sRecords, maxRecordDate, maxAccidentDate, dates, exclusionText, 
+                  examRule, recordRule,
+                  combinedAISummary, targetCodeForDesc, suggestedDescription
+              };
+            })
+            .filter(g => g && Array.isArray(g.sRecords) && g.sRecords.length > 0)
+            .sort((a, b) => {
+              if(!a || !b) return 0;
+              const isAY = String(a.code).startsWith('Y');
+              const isBY = String(b.code).startsWith('Y');
+              if (isAY && !isBY) return -1;
+              if (!isAY && isBY) return 1;
+
+              const tsA = getTimestamp(a.maxRecordDate);
+              const tsB = getTimestamp(b.maxRecordDate);
+              if (tsA !== tsB) return tsA > tsB ? -1 : 1;
+              
+              const accA = getTimestamp(a.maxAccidentDate);
+              const accB = getTimestamp(b.maxAccidentDate);
+              if (accA !== accB) return accA > accB ? -1 : 1;
+              
+              if (a.code !== b.code) return a.code < b.code ? -1 : 1;
+              return 0;
+            });
+          }, [uniqueCodes, groupedRecords, currentHealthRecords, safeCodingRules]);
+
+          const examGroups = (sortedGroups || []).filter(g => g && String(g.code).startsWith('Y'));
+          const conditionGroups = (sortedGroups || []).filter(g => g && !String(g.code).startsWith('Y'));
+
+          const scoringGroups = useMemo(() => {
+            if(!Array.isArray(sortedGroups)) return [];
+            return sortedGroups.filter(g => {
+              if (g && String(g.code).startsWith('Y')) {
+                return isWithin6Months(g.maxRecordDate);
+              }
+              return true;
+            });
+          }, [sortedGroups]);
+
+          const totals = useMemo(() => {
+            let manual = {};
+            let override = {};
+            
+            const safeReqTypes = Array.isArray(requiredScoreTypes) ? requiredScoreTypes : [];
+            safeReqTypes.forEach(t => {
+                manual[t] = 0; 
+                override[t] = null;
+            });
+
+            (Array.isArray(scoringGroups) ? scoringGroups : []).forEach(group => {
+               if(!group) return;
+               safeReqTypes.forEach(t => {
+                  let data = manualScoreData[`${group.code}_${t}`] || {};
+                  let prevScore = group.primaryHRecord?.[`前次${t}人工評點`];
+
+                  let currentType = data.type || '數值';
+                  let currentVal = data.value !== undefined && data.value !== "" ? data.value : (prevScore !== undefined && prevScore !== "" ? prevScore : '0');
+                  
+                  if (currentType === 'D') {
+                      override[t] = 'D';
+                  } else if (currentType === 'P' && override[t] !== 'D') {
+                      override[t] = 'P';
+                  } else if (currentType === '數值' && currentVal) {
+                     manual[t] = (manual[t] || 0) + Number(currentVal);
+                  }
+               });
+            });
+
+            return { manual, override };
+          }, [scoringGroups, requiredScoreTypes, manualScoreData]);
+
+          const renderTopSection = () => {
+            const mainPolicies = (currentCase?.policies && Array.isArray(currentCase.policies) ? currentCase.policies : []).filter(p => p && p.主附約 === '主約');
+            const riderPolicies = (currentCase?.policies && Array.isArray(currentCase.policies) ? currentCase.policies : []).filter(p => p && p.主附約 === '附約');
+            
+            const groupedPolicies = useMemo(() => {
+              const groups = [];
+              if (mainPolicies.length > 0) {
+                mainPolicies.forEach(main => {
+                  const matchedRiders = riderPolicies.filter(r => r && (r.契號 === main.契號 || r.對應主約險別 === main.險別));
+                  groups.push({ main, riders: matchedRiders });
+                });
+              } else {
+                groups.push({ main: null, riders: riderPolicies });
+              }
+              return groups;
+            }, [currentCase?.policies]);
+
+            return (
+              <div className="bg-white border-b border-gray-300 relative">
+                <div className="absolute top-4 right-6 flex items-center gap-3 z-10">
+                  <button 
+                    onClick={() => setDataModalOpen(true)}
+                    className="bg-gray-100 border border-gray-300 text-gray-700 px-4 py-1.5 rounded-full text-sm font-bold shadow-sm hover:bg-gray-200 transition-colors flex items-center gap-2"
+                  >
+                    <i className="fas fa-cog"></i> 測試資料管理
+                  </button>
+                </div>
+
+                <div className="p-6 pt-12">
+                  <div className="flex justify-between items-center mb-6">
+                    <div className="flex items-center">
+                      <span className="font-bold text-gray-800 mr-4 whitespace-nowrap">受理編號</span>
+                      <div className="flex items-center gap-2">
+                        <select 
+                          value={caseId} 
+                          onChange={e => handleSearch(e.target.value)}
+                          className="border border-gray-300 rounded px-3 py-1.5 outline-none min-w-[180px] text-sm h-9 focus:border-[#00a14b] focus:ring-1 focus:ring-[#00a14b] bg-white cursor-pointer shadow-sm"
+                        >
+                          {Object.keys(appDb || {}).map(id => (
+                            <option key={id} value={id}>{id}</option>
+                          ))}
+                        </select>
+                        <button onClick={() => handleSearch(caseId)} className="bg-[#00a14b] text-white px-4 py-1.5 rounded hover:bg-[#00823c] font-bold text-sm h-9 shadow-sm transition-colors">
+                          重新載入
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex gap-6 items-start">
+                    <div className="flex-1 flex flex-col">
+                      <span className="font-bold text-gray-800 mb-2">投保商品(受理編號：{caseId})</span>
+                      
+                      <div className="w-full bg-white rounded-lg shadow-sm border border-gray-300 overflow-hidden text-sm">
+                        {(groupedPolicies || []).map((group, idx) => {
+                          const { main, riders } = group || {};
+                          if (!main) {
+                            return (riders || []).map((rider, rIdx) => (
+                              <div key={rIdx} className="flex items-center px-4 py-3 border-b border-gray-200 hover:bg-gray-50 transition-colors">
+                                <div className="w-6"></div>
+                                <div className="w-12 flex justify-center"><span className="bg-gray-200 text-gray-600 px-2 py-0.5 rounded text-xs font-bold border border-gray-300">附約</span></div>
+                                <div className="w-14 ml-4 font-mono text-gray-500">{rider?.險別}</div>
+                                <div className="flex-1 ml-4 font-medium text-gray-700 truncate">{rider?.險別中文}</div>
+                                <div className="w-24 ml-4 text-right text-gray-600">{rider?.保額}</div>
+                                <div className="w-20 ml-4 flex justify-center">
+                                  <span className={`px-2 py-0.5 rounded text-xs font-bold ${getRoleBadgeColor(rider?.該險別需要體況評估的角色)}`}>
+                                    {rider?.該險別需要體況評估的角色}
+                                  </span>
+                                </div>
+                              </div>
+                            ));
+                          }
+                          
+                          const isExpanded = expandedPolicies[main.險別] || false;
+                          
+                          return (
+                            <div key={main.險別} className="border-b border-gray-200 last:border-b-0">
+                              <div 
+                                className="flex items-center px-4 py-3 cursor-pointer hover:bg-blue-50 transition-colors"
+                                onClick={() => togglePolicy(main.險別)}
+                              >
+                                <div className="w-6 flex justify-center text-gray-400">
+                                  {(riders || []).length > 0 && <i className={`fas fa-chevron-${isExpanded ? 'down' : 'right'}`}></i>}
+                                </div>
+                                <div className="w-12 flex justify-center">
+                                  <span className="bg-blue-100 text-blue-700 px-2 py-0.5 rounded text-xs font-bold border border-blue-200 shadow-sm">主約</span>
+                                </div>
+                                <div className="w-14 ml-4 font-mono font-bold text-gray-700">{main.險別}</div>
+                                <div className="flex-1 ml-4 font-bold text-gray-900 truncate">{main.險別中文}</div>
+                                <div className="w-24 ml-4 text-right text-gray-700 font-medium">{main.保額}</div>
+                                <div className="w-20 ml-4 flex justify-center">
+                                  <span className={`px-2 py-0.5 rounded text-xs font-bold shadow-sm ${getRoleBadgeColor(main.該險別需要體況評估的角色)}`}>
+                                    {main.該險別需要體況評估的角色}
+                                  </span>
+                                </div>
+                              </div>
+                              
+                              {isExpanded && (riders || []).length > 0 && (
+                                <div className="bg-gray-50 border-t border-gray-100 flex flex-col fade-enter">
+                                  {(riders || []).map((rider, rIdx) => (
+                                    <div key={`${rider?.險別}_${rIdx}`} className="flex items-center px-4 py-2.5 border-b border-gray-100 last:border-b-0 hover:bg-gray-100 transition-colors">
+                                      <div className="w-6"></div>
+                                      <div className="w-12 flex justify-center">
+                                        <span className="bg-gray-200 text-gray-600 px-2 py-0.5 rounded text-xs font-bold border border-gray-300 shadow-sm">附約</span>
+                                      </div>
+                                      <div className="w-14 ml-4 font-mono text-gray-500">{rider?.險別}</div>
+                                      <div className="flex-1 ml-4 font-medium text-gray-700 truncate">{rider?.險別中文}</div>
+                                      <div className="w-24 ml-4 text-right text-gray-600">{rider?.保額}</div>
+                                      <div className="w-20 ml-4 flex justify-center">
+                                        <span className={`px-2 py-0.5 rounded text-xs font-bold shadow-sm ${getRoleBadgeColor(rider?.該險別需要體況評估的角色)}`}>
+                                          {rider?.該險別需要體況評估的角色}
+                                        </span>
+                                      </div>
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                    
+                    <div className="w-1/3 min-w-[320px] flex flex-col">
+                      <span className="font-bold text-gray-800 mb-2">契約關係人</span>
+                      <div className="border border-gray-300 rounded-lg overflow-hidden text-sm shadow-sm bg-white">
+                        {(currentCase?.relations && Array.isArray(currentCase.relations) ? currentCase.relations : []).map((r, i) => (
+                          <div key={r?.身分證 || i} className="px-4 py-2.5 border-b border-gray-200 last:border-b-0 text-gray-700">
+                            {r?.角色} / {r?.姓名} / {r?.身分證} / {r?.年齡}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            );
+          };
+
+          const renderPolicyScoreTable = () => {
+            const activeRoleObj = (currentCase?.relations && Array.isArray(currentCase.relations) ? currentCase.relations : []).find(r => r && r.身分證 === activeRoleId);
+            const activePolicies = (currentCase?.policies && Array.isArray(currentCase.policies) ? currentCase.policies : []).filter(p => p && p.該險別需要體況評估的角色 === activeRoleObj?.角色);
+
+            if (!activePolicies || !activePolicies.length) return null;
+
+            return (
+              <div className="mb-8 rounded-lg overflow-hidden shadow-sm border border-gray-300 bg-white fade-enter">
+                <div className="bg-[#2873b3] text-white px-4 py-2 font-bold text-sm tracking-widest">
+                  疾病評點統計
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-center text-sm border-collapse min-w-[800px]">
+                    <thead className="bg-[#5a5a5a] text-white">
+                      <tr>
+                        <th className="px-4 py-2 border-r border-gray-400 font-bold w-24 whitespace-nowrap">契約</th>
+                        <th className="px-4 py-2 border-r border-gray-400 font-bold w-20 whitespace-nowrap">主/附約</th>
+                        <th className="px-4 py-2 border-r border-gray-400 font-bold text-left min-w-[300px]">商品名</th>
+                        <th className="px-4 py-2 border-r border-gray-400 font-bold w-32 whitespace-nowrap">人工總評點</th>
+                        <th className="px-4 py-2 border-r border-gray-400 font-bold w-32 whitespace-nowrap">幾分內不加費</th>
+                        <th className="px-4 py-2 font-bold w-32 whitespace-nowrap">承保分數上限</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(activePolicies || []).map((policy, idx) => {
+                        if (!policy) return null;
+                        const mappings = (Array.isArray(appStandards) ? appStandards : []).filter(m => m && m.險別 === policy.險別); 
+                        const standardNames = Array.from(new Set(mappings.map(m => m.適用審標))).join('+');
+                        const badgeText = standardNames ? `國壽 ${standardNames}` : '';
+                        
+                        const nonExtraLimit = mappings[0]?.幾分內不加費 || 150;
+                        const maxLimit = mappings[0]?.承保分數上限 || 350;
+                        
+                        let finalStatus = null;
+                        let policyScore = 0;
+                        let hasD = false;
+                        let hasP = false;
+
+                        mappings.forEach(m => {
+                          const std = m.適用審標;
+                          if (totals.override[std] === 'D') hasD = true;
+                          if (totals.override[std] === 'P') hasP = true;
+                          
+                          const s = totals.manual[std] || 0;
+                          if (s > policyScore) policyScore = s;
+                        });
+
+                        if (hasD) {
+                          finalStatus = 'D';
+                        } else if (hasP) {
+                          finalStatus = 'P';
+                        } else {
+                          finalStatus = policyScore;
+                        }
+
+                        const isOverLimit = finalStatus === 'D' || finalStatus === 'P' || finalStatus > nonExtraLimit;
+                        const bgColorClass = isOverLimit ? 'bg-[#e60021]' : 'bg-[#00a831]';
+
+                        return (
+                          <tr key={idx} className="border-b border-gray-200 bg-white text-gray-800 transition-colors">
+                            {idx === 0 && (
+                              <td rowSpan={activePolicies.length} className="px-4 py-3 text-center border-r border-gray-200 font-medium align-middle">
+                                契約一
+                              </td>
+                            )}
+                            <td className="px-4 py-3 text-center border-r border-gray-200 font-medium">
+                              {policy.主附約 === '主約' ? '主' : '附'}
+                            </td>
+                            <td className="px-4 py-3 text-left border-r border-gray-200">
+                              <span className="font-mono text-gray-600 mr-2">{policy.險別}</span>
+                              <span className="font-bold">{policy.險別中文}</span>
+                              {badgeText && (
+                                <span className="ml-3 bg-[#43a2e3] text-white px-2 py-0.5 rounded text-xs font-medium inline-block whitespace-nowrap">
+                                  {badgeText}
+                                </span>
+                              )}
+                            </td>
+                            <td className={`px-4 py-3 text-center border-r border-gray-200 font-bold text-white text-base ${bgColorClass}`}>
+                              {finalStatus}
+                            </td>
+                            <td className="px-4 py-3 text-center border-r border-gray-200">
+                              {nonExtraLimit}
+                            </td>
+                            <td className="px-4 py-3 text-center">
+                              {maxLimit}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            );
+          };
+
+          const renderDiseaseScoringTable = () => {
+            if (!Array.isArray(scoringGroups) || scoringGroups.length === 0 || !Array.isArray(requiredScoreTypes)) return null;
+
+            return (
+              <div className="mb-8 rounded-lg overflow-hidden shadow-sm border border-gray-300 bg-white fade-enter mt-8">
+                <div className="bg-[#2873b3] text-white px-4 py-2 font-bold text-sm tracking-widest">
+                  疾病細項評點
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-center text-sm border-collapse min-w-[1200px]">
+                    <thead className="bg-[#3498db] text-white">
+                      <tr>
+                        <th rowSpan="2" className="border border-white/20 px-2 py-2 w-28 whitespace-nowrap">審標</th>
+                        <th colSpan="2" className="border border-white/20 px-2 py-2 whitespace-nowrap">健康歷程資訊</th>
+                        {(requiredScoreTypes || []).map(t => (
+                           <th colSpan="2" key={t} className="border border-white/20 px-2 py-2 whitespace-nowrap">{t}評點</th>
+                        ))}
+                      </tr>
+                      <tr className="bg-[#5dade2]">
+                        <th className="border border-white/20 px-2 py-1 text-xs w-44 font-medium whitespace-nowrap">建檔 / 事故日期</th>
+                        <th className="border border-white/20 px-2 py-1 text-xs min-w-[250px] font-medium whitespace-nowrap">疾病概況描述</th>
+                        {(requiredScoreTypes || []).map(t => (
+                           <React.Fragment key={t}>
+                             <th className="border border-white/20 px-2 py-1 text-xs w-16 font-medium whitespace-nowrap">系統評點</th>
+                             <th className="border border-white/20 px-2 py-1 text-xs w-28 font-medium whitespace-nowrap">人工評點</th>
+                           </React.Fragment>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(scoringGroups || []).map((group, idx) => {
+                        if (!group) return null;
+                        return (
+                        <tr key={idx} className="border-b border-gray-200 bg-white hover:bg-gray-50 transition-colors">
+                          <td className="border-r border-gray-200 px-2 py-3 text-center align-top">
+                             <div 
+                               className="font-bold text-blue-600 cursor-pointer hover:underline flex items-center justify-center gap-1"
+                               onClick={() => setStandardImageModal(true)}
+                               title="點擊查詢審標內容"
+                             >
+                               [{group.code}] <i className="fas fa-search text-[10px] opacity-70"></i>
+                             </div>
+                             <div 
+                               className="text-blue-600 text-xs mt-1 font-bold cursor-pointer hover:underline"
+                               onClick={() => setStandardImageModal(true)}
+                               title="點擊查詢審標內容"
+                             >
+                               {group.codeName}
+                             </div>
+                          </td>
+                          
+                          <td className="border-r border-gray-200 px-3 py-3 text-left align-top font-mono text-xs text-gray-600 whitespace-nowrap">
+                             <div className="flex justify-between mb-1.5 items-center">
+                               <span className="text-blue-700 font-bold text-[10px] bg-blue-50 px-1.5 py-0.5 rounded">最新建檔</span>
+                               <span className="font-mono font-bold text-blue-900 text-sm">{group.dates?.last}</span>
+                             </div>
+                             <div className="flex justify-between mb-1 items-center">
+                               <span className="text-gray-500 text-[10px]">最近事故</span>
+                               <span className="font-mono font-medium text-gray-700">{group.dates?.accident}</span>
+                             </div>
+                             <div className="flex justify-between items-center">
+                               <span className="text-gray-500 text-[10px]">首次建檔</span>
+                               <span className="font-mono text-gray-500">{group.dates?.first}</span>
+                             </div>
+                          </td>
+                          
+                          <td className="border-r border-gray-200 px-3 py-3 text-left align-top text-xs text-gray-700 whitespace-pre-wrap flex flex-col">
+                             {group.combinedAISummary && (
+                               <div className="mb-2 font-bold text-blue-700">{group.combinedAISummary}</div>
+                             )}
+                             {!String(group.code).startsWith('Y') && (
+                               <select
+                                 className={`w-full mb-2 border border-gray-300 rounded px-2 py-1 text-xs text-gray-700 outline-none focus:ring-1 focus:ring-blue-500 transition-shadow ${isCompleted ? 'bg-gray-200 cursor-not-allowed text-gray-500' : 'bg-white'}`}
+                                 disabled={isCompleted}
+                                 onChange={(e) => {
+                                   if(e.target.value) {
+                                     const currentText = group.primaryHRecord?.症狀狀況描述 || "";
+                                     const newText = currentText ? currentText + '\n' + e.target.value : e.target.value;
+                                     handleDescChange(group.targetCodeForDesc, newText);
+                                     e.target.value = ""; 
+                                   }
+                                 }}
+                               >
+                                 <option value="">-- 快速帶入常用片語 --</option>
+                                 <option value="此為既往症，需追蹤：">此為既往症，需追蹤：</option>
+                                 <option value="已過風險判斷年限，不影響評估：">已過風險判斷年限，不影響評估：</option>
+                                 <option value="已痊癒，不需追蹤：">已痊癒，不需追蹤：</option>
+                                 <option value="檢視過影像：">檢視過影像：</option>
+                               </select>
+                             )}
+                             <textarea
+                               className={`w-full border border-gray-300 rounded p-2 text-sm text-gray-700 outline-none focus:ring-2 focus:ring-blue-500 resize-y transition-shadow mt-1 flex-1 min-h-[60px] ${isCompleted ? 'bg-gray-200 cursor-not-allowed text-gray-500' : 'bg-white'}`}
+                               rows="3"
+                               value={group.primaryHRecord?.isManuallyEdited ? group.primaryHRecord.症狀狀況描述 : (group.primaryHRecord?.症狀狀況描述 || group.suggestedDescription)}
+                               onChange={(e) => handleDescChange(group.targetCodeForDesc, e.target.value)}
+                               placeholder="請輸入疾病概況與追蹤狀況..."
+                               disabled={isCompleted}
+                             />
+                          </td>
+                          
+                          {(requiredScoreTypes || []).map(t => {
+                             let data = manualScoreData[`${group.code}_${t}`];
+                             
+                             if (!data) {
+                                 const prevScoreKey = `前次${t}人工評點`;
+                                 const prevReasonKey = `前次${t}差異原因`;
+                                 if (group.primaryHRecord && group.primaryHRecord[prevScoreKey] !== undefined) {
+                                     data = { type: '數值', value: group.primaryHRecord[prevScoreKey], reason: group.primaryHRecord[prevReasonKey] };
+                                 } else {
+                                     data = { type: '數值', value: '' }; 
+                                 }
+                             }
+
+                             const hasReason = !!data.reason;
+                             
+                             const sysScoreKey = `${t}系統評點`;
+                             let sysScore = "尚未導入";
+                             if (group.primaryHRecord && group.primaryHRecord[sysScoreKey] !== undefined && group.primaryHRecord[sysScoreKey] !== null && group.primaryHRecord[sysScoreKey] !== "") {
+                                 sysScore = group.primaryHRecord[sysScoreKey];
+                             }
+                             
+                             const isSysScoreMissing = sysScore === "尚未導入";
+                             const currentType = data.type || '數值';
+                             const currentVal = data.value !== undefined ? data.value : '';
+                             const effectiveVal = currentType === '數值' ? currentVal : currentType;
+                             const isDiff = !isSysScoreMissing && effectiveVal !== undefined && effectiveVal !== '' && String(effectiveVal) !== String(sysScore);
+
+                             const activeReason = data.reason;
+
+                             let btnClass = '';
+                             if (isCompleted) {
+                                 btnClass = 'border-gray-300 bg-gray-200 text-gray-400 cursor-not-allowed';
+                             } else if (isSysScoreMissing || !isDiff) {
+                                 btnClass = 'border-gray-200 bg-gray-100 text-gray-300 cursor-not-allowed'; 
+                             } else if (activeReason) {
+                                 btnClass = 'border-blue-400 bg-blue-100 text-blue-700 hover:bg-blue-200 shadow-sm';
+                             } else {
+                                 btnClass = 'border-orange-400 bg-orange-50 text-orange-600 hover:bg-orange-100 shadow-sm'; 
+                             }
+
+                             const currentDerivedData = { type: currentType, value: currentVal, reason: activeReason };
+
+                             return (
+                                <React.Fragment key={t}>
+                                   <td className={`border-r border-gray-200 px-2 py-3 text-center align-middle font-bold ${isSysScoreMissing ? 'text-gray-400 text-[10px] tracking-wider' : 'text-blue-700 text-base font-mono'}`}>
+                                      {sysScore}
+                                   </td>
+                                   <td className="border-r border-gray-200 px-2 py-3 text-center align-middle">
+                                      <div className="flex flex-col gap-1 items-center justify-center">
+                                         <div className="flex items-center justify-center gap-1">
+                                           <select 
+                                             className={`border border-gray-300 rounded px-1 py-1 text-xs outline-none w-16 transition-colors ${isCompleted ? 'bg-gray-200 text-gray-500 cursor-not-allowed' : 'bg-white text-gray-700'}`}
+                                             value={currentType}
+                                             onChange={(e) => updateManualScoreData(group.code, t, 'type', e.target.value, currentDerivedData)}
+                                             disabled={isCompleted}
+                                           >
+                                              <option value="數值">數值</option>
+                                              <option value="P">P</option>
+                                              <option value="D">D</option>
+                                           </select>
+                                           {currentType === '數值' && (
+                                              <input 
+                                                type="number" 
+                                                className={`border border-gray-300 rounded px-1 py-1 text-xs outline-none w-14 text-center transition-colors ${isCompleted ? 'bg-gray-200 text-gray-500 cursor-not-allowed' : 'bg-white text-gray-700'}`}
+                                                value={currentVal}
+                                                onChange={(e) => updateManualScoreData(group.code, t, 'value', e.target.value, currentDerivedData)}
+                                                placeholder="0"
+                                                disabled={isCompleted}
+                                              />
+                                           )}
+                                           <button 
+                                             disabled={isCompleted || isSysScoreMissing || !isDiff}
+                                             onClick={() => setDiffReasonModal({ isOpen: true, code: group.code, type: t, currentData: currentDerivedData })}
+                                             className={`border rounded-full px-1.5 py-0.5 text-[10px] transition-colors focus:outline-none flex-shrink-0 ${btnClass}`}
+                                             title={activeReason ? `已選擇差異原因：\n${activeReason}` : "點擊選擇評點差異原因"}
+                                           >
+                                             <i className="fas fa-ellipsis-h"></i>
+                                           </button>
+                                         </div>
+                                         {isDiff && activeReason && (
+                                             <div 
+                                                 className="text-[11px] text-gray-700 bg-yellow-50 px-2 py-1 rounded w-full max-w-[140px] leading-snug text-left border border-yellow-200 shadow-sm break-words mt-1"
+                                             >
+                                                 {activeReason}
+                                             </div>
+                                         )}
+                                      </div>
+                                   </td>
+                                </React.Fragment>
+                             );
+                          })}
+                        </tr>
+                      )})}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            );
+          };
+
+          const renderGroupTable = (groups, emptyMsg) => (
+            <div className="overflow-x-auto">
+              <div className="min-w-[1000px]">
+                <div className="bg-blue-800 text-white flex text-sm shadow-sm relative z-10 border-t border-[#1d5c96]">
+                  <div className="w-12 px-3 py-3 border-r border-blue-700 shrink-0"></div>
+                  <div className="w-56 px-3 py-3 font-bold border-r border-blue-700 shrink-0 flex items-center">審標</div>
+                  <div className="w-44 px-3 py-3 font-bold border-r border-blue-700 shrink-0 flex items-center">建檔 / 事故日期</div>
+                  <div className="flex-1 px-3 py-3 font-bold border-r border-blue-700 min-w-0 flex items-center">疾病概況</div>
+                  <div className="w-36 px-3 py-3 font-bold border-r border-blue-700 shrink-0 text-center flex items-center justify-center">除外狀態</div>
+                  <div className="w-48 shrink-0 flex flex-col border-l border-blue-700 -ml-[1px]">
+                    <div className="text-center py-1.5 border-b border-blue-700 font-bold tracking-widest bg-[#1d5c96]">審標規定</div>
+                    <div className="flex">
+                      <div className="w-1/2 text-center py-1.5 border-r border-blue-700 font-bold text-xs bg-blue-800">體檢</div>
+                      <div className="w-1/2 text-center py-1.5 font-bold text-xs bg-blue-800">病歷</div>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex flex-col text-sm">
+                  {!Array.isArray(groups) || groups.length === 0 ? (
+                    <div className="p-8 text-center text-gray-500 font-medium bg-gray-50">{emptyMsg}</div>
+                  ) : (
+                    groups.map(group => {
+                      if (!group) return null;
+                      const { 
+                        code, displayCode, codeName, 
+                        primaryHRecord, sRecords, dates, 
+                        exclusionText, examRule, recordRule,
+                        combinedAISummary, targetCodeForDesc, suggestedDescription 
+                      } = group;
+
+                      const isExpanded = expandedGroups[code];
+
+                      return (
+                        <div key={code} className="flex flex-col border-b border-gray-200 last:border-b-0">
+                          <div className={`flex transition-colors ${isExpanded ? 'bg-blue-50/50' : 'hover:bg-gray-50'}`}>
+                            
+                            <div className="w-12 px-3 py-4 flex justify-center items-start border-r border-gray-100 shrink-0">
+                              <button onClick={() => toggleGroup(code)} className="text-gray-400 hover:text-blue-600 focus:outline-none transition-colors mt-1">
+                                {isExpanded ? <i className="fas fa-minus-square text-xl"></i> : <i className="fas fa-plus-square text-xl"></i>}
+                              </button>
+                            </div>
+                            
+                            <div className="w-56 px-3 py-4 border-r border-gray-100 shrink-0 flex flex-col justify-start">
+                              <div 
+                                className="font-bold text-blue-600 text-lg cursor-pointer hover:underline flex items-center gap-1"
+                                onClick={() => setStandardImageModal(true)}
+                                title="點擊查詢審標內容"
+                              >
+                                [{displayCode}] <i className="fas fa-search text-[10px] opacity-70"></i>
+                              </div>
+                              <div 
+                                className="text-blue-600 font-bold mt-1 leading-snug pr-2 cursor-pointer hover:underline"
+                                onClick={() => setStandardImageModal(true)}
+                                title="點擊查詢審標內容"
+                              >
+                                {codeName}
+                              </div>
+                            </div>
+                            
+                            <div className="w-44 px-3 py-4 border-r border-gray-100 shrink-0 flex flex-col justify-start pr-4">
+                              <div className="flex justify-between mb-1.5 items-center">
+                                <span className="text-blue-700 font-bold text-xs bg-blue-50 px-1.5 py-0.5 rounded whitespace-nowrap">最新建檔</span>
+                                <span className="font-mono font-bold text-blue-900">{dates?.last}</span>
+                              </div>
+                              <div className="flex justify-between mb-1 items-center">
+                                <span className="text-gray-500 text-xs whitespace-nowrap">最近事故</span>
+                                <span className="font-mono font-medium text-gray-700">{dates?.accident}</span>
+                              </div>
+                              <div className="flex justify-between items-center">
+                                <span className="text-gray-500 text-xs whitespace-nowrap">首次建檔</span>
+                                <span className="font-mono text-gray-500">{dates?.first}</span>
+                              </div>
+                            </div>
+                            
+                            <div className="flex-1 px-3 py-4 border-r border-gray-100 min-w-0 flex flex-col justify-start">
+                               {!String(code).startsWith('Y') && (
+                                 <select
+                                   className={`w-full mb-2 border border-gray-300 rounded px-2 py-1 text-xs text-gray-700 outline-none focus:ring-1 focus:ring-blue-500 transition-shadow ${isCompleted ? 'bg-gray-200 cursor-not-allowed text-gray-500' : 'bg-white'}`}
+                                   disabled={isCompleted}
+                                   onChange={(e) => {
+                                     if(e.target.value) {
+                                       const currentText = primaryHRecord?.症狀狀況描述 || "";
+                                       const newText = currentText ? currentText + '\n' + e.target.value : e.target.value;
+                                       handleDescChange(targetCodeForDesc, newText);
+                                       e.target.value = ""; 
+                                     }
+                                   }}
+                                 >
+                                   <option value="">-- 快速帶入常用片語 --</option>
+                                   <option value="此為既往症，需追蹤：">此為既往症，需追蹤：</option>
+                                   <option value="已過風險判斷年限，不影響評估：">已過風險判斷年限，不影響評估：</option>
+                                   <option value="已痊癒，不需追蹤：">已痊癒，不需追蹤：</option>
+                                   <option value="檢視過影像：">檢視過影像：</option>
+                                 </select>
+                               )}
+                              <textarea
+                                className={`w-full border border-gray-300 rounded p-2 text-sm text-gray-700 outline-none focus:ring-2 focus:ring-blue-500 resize-y transition-shadow flex-1 min-h-[60px] ${isCompleted ? 'bg-gray-200 cursor-not-allowed' : 'bg-white'}`}
+                                rows="3"
+                                value={primaryHRecord?.isManuallyEdited ? primaryHRecord.症狀狀況描述 : (primaryHRecord?.症狀狀況描述 || suggestedDescription)}
+                                onChange={(e) => handleDescChange(targetCodeForDesc, e.target.value)}
+                                placeholder="請輸入疾病概況與追蹤狀況..."
+                                disabled={isCompleted}
+                              />
+                            </div>
+                            
+                            <div className="w-36 px-3 py-4 border-r border-gray-100 shrink-0 flex flex-col gap-2 justify-start items-center">
+                                {exclusionText === "--" ? (
+                                  <span className="px-3 py-1 rounded text-xs font-bold bg-gray-100 text-gray-400 border border-gray-200">
+                                    --
+                                  </span>
+                                ) : (
+                                  <span className="px-3 py-1 rounded text-xs font-bold bg-red-100 text-red-700 border border-red-200 text-center leading-snug">
+                                    {exclusionText}
+                                  </span>
+                                )}
+                            </div>
+
+                            <div className="w-48 shrink-0 flex border-l border-gray-100 -ml-[1px]">
+                                <div className="w-1/2 px-2 py-4 flex justify-center items-start border-r border-gray-100">
+                                   <span className={`px-3 py-1 rounded text-xs font-bold text-center leading-snug break-all ${
+                                      (examRule || '').startsWith('精檢') || examRule === '有' ? 'bg-red-100 text-red-700 border border-red-200' :
+                                      examRule === '參考' ? 'bg-yellow-100 text-yellow-700 border border-yellow-200' :
+                                      'bg-gray-100 text-gray-500 border border-gray-200'
+                                   }`}>
+                                     {examRule}
+                                   </span>
+                                </div>
+                                <div className="w-1/2 px-2 py-4 flex justify-center items-start">
+                                   <span className={`px-3 py-1 rounded text-xs font-bold text-center ${
+                                      recordRule === '有' ? 'bg-red-100 text-red-700 border border-red-200' :
+                                      recordRule === '參考' ? 'bg-yellow-100 text-yellow-700 border border-yellow-200' :
+                                      'bg-gray-100 text-gray-500 border border-gray-200'
+                                   }`}>
+                                     {recordRule}
+                                   </span>
+                                </div>
+                            </div>
+                          </div>
+
+                          {isExpanded && (
+                            <div className="w-full bg-gray-50 border-t border-gray-200 overflow-hidden fade-enter relative">
+                              <div className="absolute left-[24px] top-0 bottom-0 w-0.5 bg-blue-200 z-0"></div>
+                              <div className="p-4 pl-[3.5rem] pb-6 overflow-x-auto shadow-inner relative z-10">
+                                
+                                {combinedAISummary && (
+                                  <div className="mb-4 bg-white p-3 rounded border border-blue-200 shadow-sm">
+                                    <div className="text-blue-800 font-bold mb-1 flex items-center gap-1"><i className="fas fa-robot"></i> AI 疾病綜合摘要</div>
+                                    <div className="text-gray-700 whitespace-pre-wrap text-sm">{combinedAISummary}</div>
+                                  </div>
+                                )}
+                                
+                                <table className="w-full text-left text-sm border-collapse whitespace-nowrap bg-white rounded border border-gray-300 shadow-sm">
+                                  <thead className="bg-gray-500 text-white">
+                                    <tr>
+                                      <th className="px-3 py-2 font-bold border-r border-gray-400 text-center">檔案號碼</th>
+                                      <th className="px-3 py-2 font-bold border-r border-gray-400 text-center">種類</th>
+                                      <th className="px-3 py-2 font-bold border-r border-gray-400 text-center">建檔文字</th>
+                                      <th className="px-3 py-2 font-bold border-r border-gray-400 text-center">內部文字</th>
+                                      <th className="px-3 py-2 font-bold border-r border-gray-400 text-center">建檔日期</th>
+                                      <th className="px-3 py-2 font-bold border-r border-gray-400 text-center">除外</th>
+                                      <th className="px-3 py-2 font-bold border-r border-gray-400 text-center">住院開始日</th>
+                                      <th className="px-3 py-2 font-bold border-r border-gray-400 text-center">住院結束日</th>
+                                      <th className="px-3 py-2 font-bold border-r border-gray-400 text-center">住院天數</th>
+                                      <th className="px-3 py-2 font-bold border-r border-gray-400 text-center">是否手術</th>
+                                      <th className="px-3 py-2 font-bold border-r border-gray-400 text-center">事故日期</th>
+                                      <th className="px-3 py-2 font-bold border-r border-gray-400 text-center">理賠進度</th>
+                                      <th className="px-3 py-2 font-bold text-center">操作 / 狀態</th>
+                                    </tr>
+                                  </thead>
+                                  <tbody>
+                                    {!Array.isArray(sRecords) || sRecords.length === 0 ? (
+                                      <tr><td colSpan="13" className="px-3 py-4 text-center text-gray-400">尚無明細紀錄</td></tr>
+                                    ) : (
+                                      sRecords.map((row) => {
+                                        if (!row) return null;
+                                        const realIndex = (Array.isArray(specialRecordsState) ? specialRecordsState : []).indexOf(row);
+                                        const isEditing = editingIndex === realIndex;
+
+                                        return (
+                                          <tr key={realIndex} className="border-b border-gray-200 hover:bg-blue-50 transition-colors text-gray-800">
+                                            <td className="px-3 py-2 text-center border-r border-gray-200 font-mono text-gray-600 align-top">{row.檔案號碼 || '-'}</td>
+                                            <td className="px-3 py-2 text-center border-r border-gray-200 align-top">
+                                              <span className={`px-2 py-0.5 rounded text-xs font-bold ${row.種類 === '理賠' ? 'bg-orange-100 text-orange-700' : row.種類 === '體檢' ? 'bg-green-100 text-green-700' : 'bg-gray-200 text-gray-700'}`}>
+                                                {row.種類}
+                                              </span>
+                                            </td>
+                                            <td className="px-3 py-2 border-r border-gray-200 font-bold text-gray-800 align-top">
+                                              {row.建檔文字 || '-'}
+                                            </td>
+                                            <td className="px-3 py-2 border-r border-gray-200 text-gray-600 align-top min-w-[200px]">
+                                              <div>{row.內部文字 || '-'}</div>
+                                              {row.檢驗結果 && (
+                                                 <div className="mt-2 text-xs text-blue-800 bg-blue-50 p-2 rounded border border-blue-200 shadow-sm whitespace-pre-wrap leading-relaxed">
+                                                   <div className="flex items-center gap-1 mb-1 font-bold text-blue-600">
+                                                     <i className="fas fa-stethoscope"></i> 檢驗結果
+                                                   </div>
+                                                   {row.檢驗結果}
+                                                 </div>
+                                              )}
+                                            </td>
+                                            <td className="px-3 py-2 text-center border-r border-gray-200 font-mono text-gray-600 align-top">{formatToYMD(row.建檔日期)}</td>
+                                            <td className="px-3 py-2 text-center border-r border-gray-200 text-gray-800 align-top">{row.除外 || '-'}</td>
+                                            <td className="px-3 py-2 text-center border-r border-gray-200 font-mono text-gray-600 align-top">{formatToYMD(row.住院開始日)}</td>
+                                            <td className="px-3 py-2 text-center border-r border-gray-200 font-mono text-gray-600 align-top">{formatToYMD(row.住院結束日)}</td>
+                                            <td className="px-3 py-2 text-center border-r border-gray-200 text-gray-800 align-top">{row.住院天數 !== null && row.住院天數 !== undefined ? row.住院天數 : '-'}</td>
+                                            <td className="px-3 py-2 text-center border-r border-gray-200 text-gray-800 align-top">{row.是否手術 || '-'}</td>
+                                            <td className="px-3 py-2 text-center border-r border-gray-200 font-mono text-gray-600 align-top">{formatToYMD(row.事故日期)}</td>
+                                            <td className="px-3 py-2 text-center border-r border-gray-200 align-top">
+                                              <span className={`px-2 py-0.5 rounded text-xs font-bold ${row.理賠進度 === '處理中' ? 'bg-yellow-100 text-yellow-700' : row.理賠進度 === '已結案' ? 'bg-green-100 text-green-700' : 'bg-transparent text-gray-500'}`}>
+                                                 {row.理賠進度 || '-'}
+                                              </span>
+                                            </td>
+                                            <td className="px-3 py-2 text-center align-top">
+                                              {isEditing ? (
+                                                <div className="flex items-center justify-center gap-1">
+                                                   <input 
+                                                     type="text" 
+                                                     className="border border-blue-400 rounded px-2 py-1 w-32 text-xs outline-none focus:ring-1 focus:ring-blue-500 font-mono" 
+                                                     value={editValue} 
+                                                     onChange={e=>setEditValue(e.target.value)} 
+                                                     onKeyDown={e => { if (e.key === 'Enter') handleSaveCorrection(realIndex); }}
+                                                     placeholder="如: 105C, 5002"
+                                                   />
+                                                   <button onClick={() => handleSaveCorrection(realIndex)} className="bg-blue-600 text-white px-2 py-1 rounded text-xs font-bold hover:bg-blue-700 transition-colors shadow-sm">儲存</button>
+                                                   <button onClick={() => setEditingIndex(null)} className="bg-gray-300 text-gray-700 px-2 py-1 rounded text-xs font-bold hover:bg-gray-400 transition-colors shadow-sm">取消</button>
+                                                </div>
+                                              ) : (
+                                                <div className="flex flex-col items-center gap-1">
+                                                  {row.isManuallyCorrected && <div className="text-[10px] text-green-600 font-bold mb-1"><i className="fas fa-check-circle"></i> 人工校正</div>}
+                                                  <div className="flex items-center justify-center gap-2 mt-1">
+                                                    <button 
+                                                      onClick={() => { setEditingIndex(realIndex); setEditValue(row.建檔代碼); }} 
+                                                      disabled={isCompleted}
+                                                      className={`${isCompleted ? 'text-gray-400 cursor-not-allowed' : 'text-blue-600 hover:text-blue-800'} text-xs font-bold flex items-center gap-1 transition-colors`}
+                                                    >
+                                                      <i className="fas fa-pencil-alt"></i> 修正
+                                                    </button>
+                                                    <button 
+                                                      onClick={() => { setRecordToDeleteIndex(realIndex); setIsDeleteModalOpen(true); }} 
+                                                      disabled={isCompleted}
+                                                      className={`${isCompleted ? 'text-gray-400 cursor-not-allowed' : 'text-red-500 hover:text-red-700'} text-xs font-bold flex items-center gap-1 transition-colors`}
+                                                    >
+                                                      <i className="fas fa-trash-alt"></i> 刪除
+                                                    </button>
+                                                  </div>
+                                                </div>
+                                              )}
+                                            </td>
+                                          </tr>
+                                        )
+                                      })
+                                    )}
+                                  </tbody>
+                                </table>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+            </div>
+          );
+
+          return (
+            <div className="min-h-screen flex flex-col bg-white text-gray-900 pb-10 relative">
+              {isLoading && (
+                <div className="fixed inset-0 z-[999] flex flex-col items-center justify-center bg-white bg-opacity-80 backdrop-blur-sm">
+                  <div className="loader mb-4"></div>
+                  <p className="text-blue-800 font-bold text-lg tracking-widest animate-pulse">雲端資料庫載入中...</p>
+                </div>
+              )}
+              {renderTopSection()}
+
+              {standardImageModal && (
+                <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black bg-opacity-40 fade-enter">
+                  <div className="bg-white rounded-lg shadow-2xl w-full max-w-4xl p-0 overflow-hidden flex flex-col max-h-[90vh]">
+                    <div className="bg-[#2873b3] text-white px-5 py-3 flex justify-between items-center">
+                      <h3 className="text-lg font-bold flex items-center gap-2"><i className="fas fa-book-medical"></i> 審標內容查詢</h3>
+                      <button onClick={() => setStandardImageModal(false)} className="text-white hover:text-gray-200 focus:outline-none"><i className="fas fa-times text-xl"></i></button>
+                    </div>
+                    <div className="p-4 overflow-y-auto bg-gray-100 flex flex-col justify-center items-center">
+                      <img src="https://lh3.googleusercontent.com/d/1akszzr6DrfE7mBR9b2GsVJZBenrOlBB1" alt="審標查詢畫面示意圖" className="max-w-full h-auto border border-gray-300 shadow-sm" />
+                      <p className="text-gray-500 text-sm mt-3 bg-white px-4 py-2 rounded shadow-sm border border-gray-200">
+                        <i className="fas fa-info-circle text-blue-500 mr-1"></i> 系統提示：連結到現行審標查詢結果畫面
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {nonHealthModalOpen && (
+                <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black bg-opacity-40 fade-enter">
+                  <div className="bg-white rounded-lg shadow-2xl w-full max-w-4xl p-0 overflow-hidden flex flex-col max-h-[90vh]">
+                    <div className="bg-[#00a14b] text-white px-5 py-3 flex justify-between items-center">
+                      <h3 className="text-lg font-bold flex items-center gap-2"><i className="fas fa-file-medical-alt"></i> 非體況建檔</h3>
+                      <button onClick={() => setNonHealthModalOpen(false)} className="text-white hover:text-gray-200 focus:outline-none"><i className="fas fa-times text-xl"></i></button>
+                    </div>
+                    <div className="p-4 overflow-y-auto bg-gray-100 flex flex-col justify-center items-center">
+                      <img src="./NonHealthSpecialCodingImg.PNG" alt="非體況建檔畫面示意圖" className="max-w-full h-auto border border-gray-300 shadow-sm" />
+                      <p className="text-gray-500 text-sm mt-3 bg-white px-4 py-2 rounded shadow-sm border border-gray-200">
+                        <i className="fas fa-info-circle text-[#00a14b] mr-1"></i> 系統提示：將連結非體況建檔畫面
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {specialSettingModalOpen && (
+                <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black bg-opacity-40 fade-enter">
+                  <div className="bg-white rounded-lg shadow-2xl w-full max-w-4xl p-0 overflow-hidden flex flex-col max-h-[90vh]">
+                    <div className="bg-[#8e44ad] text-white px-5 py-3 flex justify-between items-center">
+                      <h3 className="text-lg font-bold flex items-center gap-2"><i className="fas fa-file-signature"></i> 特承指示</h3>
+                      <button onClick={() => setSpecialSettingModalOpen(false)} className="text-white hover:text-gray-200 focus:outline-none"><i className="fas fa-times text-xl"></i></button>
+                    </div>
+                    <div className="p-4 overflow-y-auto bg-gray-100 flex flex-col justify-center items-center">
+                      <img src="./SpecialSetting.png" alt="特承指示建檔畫面示意圖" className="max-w-full h-auto border border-gray-300 shadow-sm" />
+                      <p className="text-gray-500 text-sm mt-3 bg-white px-4 py-2 rounded shadow-sm border border-gray-200">
+                        <i className="fas fa-info-circle text-[#8e44ad] mr-1"></i> 將連結到特承指示建檔畫面
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {dataModalOpen && (
+                <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black bg-opacity-50 fade-enter">
+                  <div className="bg-white rounded-lg shadow-2xl w-full max-w-lg p-8 relative flex flex-col">
+                    <h3 className="text-xl font-bold text-gray-800 mb-2 flex items-center gap-2">
+                      <i className="fas fa-cog text-[#2873b3]"></i> 測試資料管理
+                    </h3>
+                    <p className="text-gray-500 text-sm mb-6">
+                      透過匯出/匯入 Excel 檔案，您可以離線使用試算表修改 `mockDatabase` 與商品規則，完全不需經過伺服器，確保 100% 資安合規。
+                    </p>
+
+                    <div className="space-y-4">
+                      <div className="bg-gray-50 p-4 rounded border border-gray-200 flex justify-between items-center">
+                        <div>
+                          <p className="font-bold text-gray-700 text-sm">步驟一：下載當前版型</p>
+                          <p className="text-xs text-gray-500 mt-1">取得包含所有測試個案的 Excel 試算表</p>
+                        </div>
+                        <button 
+                          onClick={exportTemplate}
+                          className="bg-[#00a14b] border border-transparent text-white px-4 py-1.5 rounded text-sm font-bold hover:bg-[#00823c] shadow-sm flex items-center gap-2"
+                        >
+                          <i className="fas fa-file-excel"></i> 匯出 Excel
+                        </button>
+                      </div>
+
+                      <div 
+                        onDragOver={handleDragOver}
+                        onDragLeave={handleDragLeave}
+                        onDrop={handleDrop}
+                        className={`border-2 border-dashed rounded-lg p-8 text-center transition-colors ${isDragging ? 'drag-active' : 'border-gray-300 hover:border-[#00a14b] bg-white'}`}
+                      >
+                        <i className={`fas fa-file-upload text-3xl mb-3 ${isDragging ? 'text-[#00a14b]' : 'text-gray-400'}`}></i>
+                        <p className="font-bold text-gray-700 text-sm mb-1">步驟二：匯入修改後的檔案</p>
+                        <p className="text-xs text-gray-500 mb-4">將 .xlsx 檔案拖曳至此處，或點擊下方按鈕上傳</p>
+                        
+                        <label className="bg-[#2873b3] text-white px-5 py-2 rounded text-sm font-bold shadow-sm hover:bg-[#1d5c96] cursor-pointer inline-flex items-center gap-2 transition-colors">
+                          <i className="fas fa-folder-open"></i> 選擇檔案
+                          <input 
+                            type="file" 
+                            accept=".xlsx, .xls" 
+                            className="hidden" 
+                            onChange={(e) => {
+                                if (e.target.files.length > 0) processFile(e.target.files[0]);
+                                e.target.value = null; 
+                            }}
+                          />
+                        </label>
+                      </div>
+                    </div>
+
+                    <div className="mt-8 flex justify-end border-t border-gray-200 pt-4">
+                      <button 
+                        onClick={() => setDataModalOpen(false)} 
+                        className="px-6 py-2 bg-gray-100 border border-gray-300 text-gray-700 rounded font-bold shadow-sm hover:bg-gray-200 transition-colors"
+                      >
+                        關閉視窗
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {isAddModalOpen && (
+                <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black bg-opacity-50 fade-enter">
+                  <div className="bg-white rounded-lg shadow-2xl w-full max-w-3xl p-8 relative flex flex-col">
+                    <h3 className="text-2xl font-bold text-gray-800 mb-2 text-center tracking-wider">體況特殊紀錄建檔</h3>
+                    <p className="text-red-500 font-bold text-center mb-8 tracking-wider">
+                      提醒：若有編輯或康歷程資料，請先按『暫存』，避免資料遺失。
+                    </p>
+
+                    <div className="space-y-6">
+                      <div className="flex gap-8 items-center">
+                        <div className="flex-1 flex items-center">
+                          <label className="w-20 text-gray-700 font-bold text-right mr-4 shrink-0">種類</label>
+                          <input 
+                            type="text" 
+                            value="審查建檔" 
+                            disabled
+                            className="flex-1 border border-gray-300 rounded px-3 py-2 bg-gray-200 text-gray-500 cursor-not-allowed outline-none"
+                          />
+                        </div>
+                        <div className="flex-1 flex items-center relative" ref={searchInputRef}>
+                          <label className="w-24 text-gray-700 font-bold text-right mr-4 shrink-0">審標代碼</label>
+                          <div className="flex-1 relative">
+                            <input 
+                              type="text" 
+                              placeholder="搜尋代碼或名稱 (例如: 105C 或 乳癌)"
+                              value={addSearchText}
+                              onChange={(e) => {
+                                setAddSearchText(e.target.value);
+                                setIsDropdownOpen(true);
+                                if (addSelectedCode && e.target.value !== `${addSelectedCode.code} - ${addSelectedCode.name}`) {
+                                  setAddSelectedCode(null);
+                                }
+                              }}
+                              onFocus={() => setIsDropdownOpen(true)}
+                              className={`w-full border ${!addSelectedCode && addSearchText ? 'border-red-500 ring-1 ring-red-500' : 'border-red-500'} rounded px-3 py-2 outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 transition-colors shadow-sm`}
+                            />
+                            <i className="fas fa-caret-down absolute right-3 top-1/2 transform -translate-y-1/2 text-gray-500 pointer-events-none"></i>
+                            
+                            {isDropdownOpen && (
+                              <div className="absolute z-50 w-full mt-1 bg-white border border-gray-300 rounded shadow-lg max-h-60 overflow-y-auto no-scrollbar">
+                                {filteredRulesForAdd.length > 0 ? (
+                                  filteredRulesForAdd.map(rule => (
+                                    <div 
+                                      key={rule.建檔代碼} 
+                                      className="px-3 py-2 hover:bg-blue-50 cursor-pointer border-b border-gray-100 last:border-0 text-gray-700"
+                                      onMouseDown={(e) => {
+                                        e.preventDefault();
+                                        handleSelectCode(rule);
+                                      }}
+                                    >
+                                      <span className="font-bold text-blue-600 mr-2 w-12 inline-block">{rule.建檔代碼}</span> 
+                                      {rule.建檔中文}
+                                    </div>
+                                  ))
+                                ) : (
+                                  <div className="px-3 py-4 text-center text-gray-500">找不到符合的代碼</div>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center">
+                        <label className="w-20 text-gray-700 font-bold text-right mr-4 shrink-0">建檔文字</label>
+                        <input 
+                          type="text" 
+                          value={addSelectedCode ? addSelectedCode.name : ""} 
+                          disabled
+                          className="flex-1 border border-gray-300 rounded px-3 py-2 bg-gray-200 text-gray-600 cursor-not-allowed outline-none"
+                          placeholder="選擇審標代碼後自動帶入"
+                        />
+                      </div>
+
+                      <div className="flex items-center">
+                        <label className="w-20 text-gray-700 font-bold text-right mr-4 shrink-0">內部文字</label>
+                        <input 
+                          type="text" 
+                          value={addInternalText}
+                          onChange={e => setAddInternalText(e.target.value)}
+                          className="flex-1 border border-red-500 rounded px-3 py-2 outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 shadow-sm"
+                          placeholder="選擇審標代碼後自動帶入，可自行修改"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="mt-10 flex justify-end gap-4 border-t border-gray-200 pt-6">
+                      <button 
+                        onClick={() => {
+                          setIsAddModalOpen(false);
+                          setAddSearchText("");
+                          setAddSelectedCode(null);
+                          setAddInternalText("");
+                        }} 
+                        className="px-8 py-2 bg-[#2873b3] text-white rounded font-bold shadow-sm hover:bg-[#1d5c96] transition-colors"
+                      >
+                        取消
+                      </button>
+                      <button 
+                        onClick={handleSaveNewRecord} 
+                        className="px-8 py-2 bg-[#2873b3] text-white rounded font-bold shadow-sm hover:bg-[#1d5c96] transition-colors"
+                      >
+                        儲存
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {isDeleteModalOpen && (
+                <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black bg-opacity-50 fade-enter">
+                  <div className="bg-white rounded-lg shadow-2xl w-full max-w-md p-6 relative flex flex-col">
+                    <h3 className="text-xl font-bold text-gray-800 mb-3 flex items-center gap-2">
+                      <i className="fas fa-exclamation-triangle text-red-500"></i> 刪除特殊明細
+                    </h3>
+                    <p className="text-gray-600 text-sm mb-5 leading-relaxed">
+                      刪除歷史資料可能影響後續風險評估的完整性，請務必填寫刪除原因以供<strong className="text-red-500">稽核備查</strong>。
+                    </p>
+                    <div className="mb-6">
+                      <label className="block text-sm font-bold text-gray-700 mb-2">刪除原因 (必填)</label>
+                      <textarea
+                        className="w-full border border-gray-300 rounded p-2 text-sm text-gray-700 outline-none focus:ring-2 focus:ring-red-500 resize-none shadow-sm"
+                        rows="3"
+                        value={deleteReason}
+                        onChange={(e) => setDeleteReason(e.target.value)}
+                        placeholder="例如：年代久遠無參考價值、系統重複拋檔..."
+                      />
+                    </div>
+                    <div className="flex justify-end gap-3">
+                      <button
+                        onClick={() => {
+                          setIsDeleteModalOpen(false);
+                          setRecordToDeleteIndex(null);
+                          setDeleteReason("");
+                        }}
+                        className="px-5 py-2 border border-gray-300 text-gray-700 rounded font-bold shadow-sm hover:bg-gray-100 transition-colors"
+                      >
+                        取消
+                      </button>
+                      <button
+                        onClick={() => {
+                          if (!deleteReason.trim()) {
+                            alert("請填寫刪除原因！");
+                            return;
+                          }
+                          setSpecialRecordsState(prev => (Array.isArray(prev) ? prev : []).filter((_, idx) => idx !== recordToDeleteIndex));
+                          setIsDeleteModalOpen(false);
+                          setRecordToDeleteIndex(null);
+                          setDeleteReason("");
+                        }}
+                        className="px-5 py-2 bg-red-600 text-white rounded font-bold shadow-sm hover:bg-red-700 transition-colors flex items-center gap-2"
+                      >
+                        <i className="fas fa-trash-alt"></i> 確認刪除
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {diffReasonModal.isOpen && (
+                <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black bg-opacity-40 fade-enter">
+                  <div className="bg-white rounded-lg shadow-2xl w-full max-w-lg p-8 relative flex flex-col items-center">
+                    <button 
+                      onClick={() => setDiffReasonModal({ isOpen: false, code: null, type: null, currentData: null })} 
+                      className="absolute top-4 right-4 text-gray-400 hover:text-gray-600 focus:outline-none"
+                    >
+                      <i className="fas fa-times text-xl"></i>
+                    </button>
+                    <h3 className="text-xl font-bold text-gray-700 mb-6 mt-2 tracking-wide">評點差異原因</h3>
+                    <div className="w-full mb-8">
+                      <select
+                        className="w-full border border-gray-300 rounded p-2.5 text-sm text-gray-700 outline-none focus:ring-2 focus:ring-blue-500 appearance-none bg-white shadow-sm cursor-pointer"
+                        style={{ backgroundImage: 'url("data:image/svg+xml;charset=US-ASCII,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%22292.4%22%20height%3D%22292.4%22%3E%3Cpath%20fill%3D%22%23707070%22%20d%3D%22M287%2069.4a17.6%2017.6%200%200%200-13-5.4H18.4c-5%200-9.3%201.8-12.9%205.4A17.6%2017.6%200%200%200%200%2082.2c0%205%201.8%209.3%205.4%2012.9l128%20127.9c3.6%203.6%207.8%205.4%2012.8%205.4s9.2-1.8%2012.8-5.4L287%2095c3.5-3.5%205.4-7.8%205.4-12.8%200-5-1.9-9.2-5.5-12.8z%22%2F%3E%3C%2Fsvg%3E")', backgroundRepeat: 'no-repeat', backgroundPosition: 'right .7rem top 50%', backgroundSize: '.65rem auto' }}
+                        value={manualScoreData[`${diffReasonModal.code}_${diffReasonModal.type}`]?.reason || ""}
+                        onChange={(e) => updateManualScoreData(diffReasonModal.code, diffReasonModal.type, 'reason', e.target.value, diffReasonModal.currentData)}
+                      >
+                        <option value="">請選擇</option>
+                        <option value="客戶理賠紀錄良好">客戶理賠紀錄良好</option>
+                        <option value="客戶社經地位良好">客戶社經地位良好</option>
+                        <option value="採用法再標準">採用法再標準</option>
+                        <option value="採用科隆標準">採用科隆標準</option>
+                        <option value="採用RGA標準">採用RGA標準</option>
+                        <option value="採用特定商品標準">採用特定商品標準</option>
+                        <option value="經醫師、科主管或覆核人員視實際評估條件研議">經醫師、科主管或覆核人員視實際評估條件研議</option>
+                        <option value="已確認與公司審標規則一致">已確認與公司審標規則一致</option>
+                        <option value="其他">其他</option>
+                      </select>
+                    </div>
+                    <button
+                      onClick={() => setDiffReasonModal({ isOpen: false, code: null, type: null, currentData: null })}
+                      className="px-14 py-2.5 bg-[#2873b3] text-white rounded-full font-bold shadow hover:bg-[#1d5c96] transition-colors tracking-widest text-sm"
+                    >
+                      確認
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <div className="w-full px-6 xl:px-12 pt-8 mx-auto">
+                <h1 className="text-3xl font-bold text-gray-800 mb-6 tracking-wide">體況計算器</h1>
+
+                <div className="flex items-center gap-4 mb-4">
+                  <span className="font-bold text-gray-800 text-lg">評點</span>
+                  <div className="flex gap-3 flex-wrap">
+                    {(currentCase?.relations && Array.isArray(currentCase.relations) ? currentCase.relations : []).map((r, i) => {
+                      if (!r) return null;
+                      const isSelected = activeRoleId === r.身分證;
+                      return (
+                        <button
+                          key={r.身分證 || i}
+                          onClick={() => setActiveRoleId(r.身分證)}
+                          className={`px-4 py-1.5 rounded-md font-medium text-sm transition-colors shadow-sm border 
+                            ${isSelected ? 'bg-blue-600 text-white border-blue-600' : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-50'}`}
+                        >
+                          {r.角色}({r.身分證})
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="flex justify-between items-end border-b-2 border-gray-200 mb-6 mt-6">
+                  <div className="flex gap-1">
+                    <button
+                      onClick={() => setStep(1)}
+                      className={`px-6 py-3 font-bold rounded-t-lg transition-colors border-t border-l border-r 
+                        ${step === 1 ? 'bg-blue-600 text-white border-blue-600 border-b-blue-600 -mb-[2px]' : 'bg-gray-100 text-gray-500 border-transparent hover:bg-gray-200'}`}
+                    >
+                      Step 1：疾病項目評估
+                    </button>
+                    <button
+                      onClick={() => setStep(2)}
+                      disabled={inboxRecords.length > 0}
+                      className={`px-6 py-3 font-bold rounded-t-lg transition-colors border-t border-l border-r 
+                        ${step === 2 
+                          ? 'bg-blue-600 text-white border-blue-600 border-b-blue-600 -mb-[2px]' 
+                          : inboxRecords.length > 0 
+                            ? 'bg-gray-200 text-gray-400 border-transparent cursor-not-allowed' 
+                            : 'bg-gray-100 text-gray-500 border-transparent hover:bg-gray-200'}`}
+                      title={inboxRecords.length > 0 ? "請先完成「無審標代碼之體況建檔」分類指派" : ""}
+                    >
+                      Step 2：健康歷程評點
+                    </button>
+                  </div>
+                  
+                  <div className="flex gap-3 pb-2">
+                    {step === 1 ? (
+                      <>
+                        <button onClick={() => alert('儲存成功')} disabled={isCompleted} className={`px-6 py-1.5 rounded-full font-bold text-sm shadow-sm transition-colors tracking-wide ${isCompleted ? 'bg-gray-300 text-gray-500 cursor-not-allowed' : 'bg-[#1d5c96] text-white hover:bg-[#154673]'}`}>暫存</button>
+                        <button onClick={() => setIsCompleted(false)} disabled={!isCompleted} className={`px-4 py-1.5 rounded-full font-bold text-sm shadow-sm transition-colors tracking-wide ${isCompleted ? 'bg-red-600 text-white hover:bg-red-700' : 'border border-gray-400 text-gray-400 bg-gray-100 cursor-not-allowed'}`}>取消完成評點</button>
+                        <button onClick={() => setNonHealthModalOpen(true)} className="bg-[#00a14b] text-white px-6 py-1.5 rounded-full hover:bg-[#00823c] font-bold text-sm shadow-sm transition-colors tracking-wide">非體況建檔</button>
+                        <button onClick={() => setStep(2)} disabled={inboxRecords.length > 0} className={`px-6 py-1.5 rounded-full font-bold text-sm shadow-sm transition-colors tracking-wide ${inboxRecords.length > 0 ? 'bg-gray-300 text-gray-500 cursor-not-allowed' : 'bg-[#1d5c96] text-white hover:bg-[#154673]'}`} title={inboxRecords.length > 0 ? "請先完成「無審標代碼之體況建檔」分類指派" : ""}>下一步</button>
+                      </>
+                    ) : (
+                      <>
+                        <button onClick={() => setSpecialSettingModalOpen(true)} className="bg-[#8e44ad] text-white px-6 py-1.5 rounded-full hover:bg-[#732d91] font-bold text-sm shadow-sm transition-colors tracking-wide">特承指示</button>
+                        <button onClick={() => setNonHealthModalOpen(true)} className="bg-[#00a14b] text-white px-6 py-1.5 rounded-full hover:bg-[#00823c] font-bold text-sm shadow-sm transition-colors tracking-wide">非體況建檔</button>
+                        <button onClick={() => setStep(1)} className="bg-[#1d5c96] text-white px-6 py-1.5 rounded-full hover:bg-[#154673] font-bold text-sm shadow-sm transition-colors tracking-wide">上一步</button>
+                        <button onClick={() => alert('儲存成功')} disabled={isCompleted} className={`px-6 py-1.5 rounded-full font-bold text-sm shadow-sm transition-colors tracking-wide ${isCompleted ? 'bg-gray-300 text-gray-500 cursor-not-allowed' : 'bg-[#1d5c96] text-white hover:bg-[#154673]'}`}>暫存</button>
+                        <button onClick={() => setIsCompleted(false)} disabled={!isCompleted} className={`px-4 py-1.5 rounded-full font-bold text-sm shadow-sm transition-colors tracking-wide ${isCompleted ? 'bg-red-600 text-white hover:bg-red-700' : 'border border-gray-400 text-gray-400 bg-gray-100 cursor-not-allowed'}`}>取消完成評點</button>
+                        <button onClick={handleCompleteScoring} disabled={isCompleted} className={`px-6 py-1.5 rounded-full font-bold text-sm shadow-sm transition-colors tracking-wide ${isCompleted ? 'bg-gray-300 text-gray-500 cursor-not-allowed' : 'bg-[#1d5c96] text-white hover:bg-[#154673]'}`}>完成評點</button>
+                      </>
+                    )}
+                  </div>
+                </div>
+
+                {step === 1 && (
+                  <div>
+                    <ExamTable data={currentExams} requiredScores={requiredScoreTypes} />
+                    
+                    <div className="mt-8 border-t-2 border-solid border-gray-300 pt-6 relative">
+                       {inboxRecords.length > 0 ? (
+                         <div className="mb-8 rounded-lg overflow-hidden shadow-lg border border-orange-400 ring-2 ring-orange-200 bg-white fade-enter">
+                           <div className="bg-orange-500 text-white px-4 py-3 font-bold text-lg flex items-center gap-2">
+                             <i className="fas fa-inbox animate-pulse"></i> 無審標代碼之體況建檔 (請優先完成此區分類)
+                           </div>
+                           <div className="overflow-x-auto">
+                             <table className="w-full text-left text-sm border-collapse whitespace-nowrap min-w-[1000px]">
+                               <thead className="bg-gray-500 text-white">
+                                 <tr>
+                                   <th className="px-3 py-2 font-bold border-r border-gray-400 text-center">檔案號碼</th>
+                                   <th className="px-3 py-2 font-bold border-r border-gray-400 text-center">種類</th>
+                                   <th className="px-3 py-2 font-bold border-r border-gray-400 text-center">建檔文字</th>
+                                   <th className="px-3 py-2 font-bold border-r border-gray-400 text-center">內部文字</th>
+                                   <th className="px-3 py-2 font-bold border-r border-gray-400 text-center">建檔日期</th>
+                                   <th className="px-3 py-2 font-bold border-r border-gray-400 text-center">除外</th>
+                                   <th className="px-3 py-2 font-bold border-r border-gray-400 text-center">住院開始日</th>
+                                   <th className="px-3 py-2 font-bold border-r border-gray-400 text-center">住院結束日</th>
+                                   <th className="px-3 py-2 font-bold border-r border-gray-400 text-center">住院天數</th>
+                                   <th className="px-3 py-2 font-bold border-r border-gray-400 text-center">是否手術</th>
+                                   <th className="px-3 py-2 font-bold border-r border-gray-400 text-center">事故日期</th>
+                                   <th className="px-3 py-2 font-bold border-r border-gray-400 text-center">理賠進度</th>
+                                   <th className="px-3 py-2 font-bold text-center">操作：指派疾病分類</th>
+                                 </tr>
+                               </thead>
+                               <tbody>
+                                 {(Array.isArray(inboxRecords) ? inboxRecords : []).map((row, idx) => {
+                                    if (!row) return null;
+                                    return (
+                                    <tr key={idx} className="border-b border-orange-100 bg-white hover:bg-orange-50/50 text-gray-800">
+                                      <td className="px-3 py-2 text-center border-r border-gray-200 font-mono">{row.檔案號碼 || '-'}</td>
+                                      <td className="px-3 py-2 text-center border-r border-gray-200"><span className={`px-2 py-0.5 rounded text-xs font-bold ${row.種類 === '理賠' ? 'bg-orange-100 text-orange-700' : row.種類 === '體檢' ? 'bg-green-100 text-green-700' : 'bg-gray-200 text-gray-700'}`}>{row.種類 || '-'}</span></td>
+                                      <td className="px-3 py-2 border-r border-gray-200 font-bold">{row.建檔文字 || '-'}</td>
+                                      <td className="px-3 py-2 border-r border-gray-200">{row.內部文字 || '-'}</td>
+                                      <td className="px-3 py-2 text-center border-r border-gray-200 font-mono">{formatToYMD(row.建檔日期)}</td>
+                                      <td className="px-3 py-2 text-center border-r border-gray-200">{row.除外 || '-'}</td>
+                                      <td className="px-3 py-2 text-center border-r border-gray-200 font-mono">{formatToYMD(row.住院開始日)}</td>
+                                      <td className="px-3 py-2 text-center border-r border-gray-200 font-mono">{formatToYMD(row.住院結束日)}</td>
+                                      <td className="px-3 py-2 text-center border-r border-gray-200">{row.住院天數 !== null && row.住院天數 !== undefined ? row.住院天數 : '-'}</td>
+                                      <td className="px-3 py-2 text-center border-r border-gray-200">{row.是否手術 || '-'}</td>
+                                      <td className="px-3 py-2 text-center border-r border-gray-200 font-mono">{formatToYMD(row.事故日期)}</td>
+                                      <td className="px-3 py-2 text-center border-r border-gray-200"><span className={`px-2 py-0.5 rounded text-xs font-bold ${row.理賠進度 === '處理中' ? 'bg-yellow-100 text-yellow-700' : row.理賠進度 === '已結案' ? 'bg-green-100 text-green-700' : 'bg-gray-100 text-gray-600'}`}>{row.理賠進度 || '-'}</span></td>
+                                      <td className="px-3 py-2 text-center bg-orange-50/30">
+                                        <SmartCodeInput 
+                                           codingRules={safeCodingRules} 
+                                           onAssign={(tags) => handleInboxAssignMultiple(idx, tags)} 
+                                        />
+                                      </td>
+                                    </tr>
+                                  )})}
+                               </tbody>
+                             </table>
+                           </div>
+                         </div>
+                       ) : (
+                         <div className="mb-8 bg-green-50 border border-green-200 text-green-700 px-5 py-4 rounded-lg flex items-center gap-3 fade-enter font-bold shadow-sm">
+                           <i className="fas fa-check-circle text-2xl"></i>
+                           所有體況建檔資料皆已完成分類指派，已解鎖健康歷程與下一步評點。
+                         </div>
+                       )}
+
+                       <div className="mt-8 pt-6 border-t border-gray-300 relative">
+                         <div className="flex justify-between items-center mb-6">
+                           <h2 className="text-2xl font-bold text-gray-800 tracking-wide flex items-center">
+                              <i className="fas fa-notes-medical text-blue-600 mr-3"></i> 健康歷程
+                           </h2>
+                           {inboxRecords.length === 0 && uniqueCodes.length > 0 && (
+                             <button 
+                                onClick={handleToggleAllGroups}
+                                className="bg-white border border-blue-500 text-blue-600 px-4 py-1.5 rounded-full text-sm font-bold shadow-sm hover:bg-blue-50 transition-colors flex items-center gap-2"
+                             >
+                                <i className={`fas fa-${isAllExpanded ? 'compress-arrows-alt' : 'expand-arrows-alt'}`}></i> 
+                                {isAllExpanded ? '一鍵收折' : '一鍵展開'}
+                             </button>
+                           )}
+                         </div>
+                         
+                         {inboxRecords.length > 0 && (
+                           <div className="absolute top-16 bottom-0 left-0 right-0 z-50 backdrop-blur-[3px] bg-white/60 flex flex-col items-center pt-24 rounded-lg">
+                              <div className="bg-white px-8 py-6 rounded-xl shadow-2xl border border-gray-200 flex flex-col items-center text-center max-w-md transform transition-all scale-100">
+                                 <div className="w-16 h-16 bg-orange-100 rounded-full flex items-center justify-center mb-4 shadow-inner">
+                                    <i className="fas fa-lock text-orange-500 text-2xl"></i>
+                                 </div>
+                                 <h3 className="text-xl font-bold text-gray-800 mb-2">健康歷程已鎖定</h3>
+                                 <p className="text-gray-600 text-sm leading-relaxed">
+                                   為了確保風險評估的完整性，請先完成上方<br/><strong className="text-orange-600 text-base">無審標代碼之體況建檔</strong> 的分類指派。
+                                 </p>
+                              </div>
+                           </div>
+                         )}
+
+                         <div className={`transition-all duration-500 ${inboxRecords.length > 0 ? 'pointer-events-none select-none blur-[2px] opacity-40' : ''}`}>
+                           <div className="mb-8 bg-white rounded-lg shadow-sm border border-gray-300 overflow-hidden fade-enter">
+                             <div className="bg-[#2873b3] text-white px-5 py-3 flex justify-between items-center">
+                               <span className="font-bold text-lg tracking-wide">體檢異常建檔</span>
+                               <button 
+                                 disabled={isCompleted}
+                                 onClick={() => setIsAddModalOpen(true)}
+                                 className={`px-5 py-1.5 rounded-full font-bold text-sm flex items-center gap-2 shadow-sm transition-colors ${isCompleted ? 'bg-gray-300 text-gray-500 cursor-not-allowed' : 'bg-white text-[#2873b3] hover:bg-gray-100'}`}
+                               >
+                                 <i className="fas fa-plus text-base leading-none"></i> 新增建檔
+                               </button>
+                             </div>
+                             {renderGroupTable(examGroups, "目前無體檢異常建檔紀錄")}
+                           </div>
+
+                           <div className="bg-white rounded-lg shadow-sm border border-gray-300 overflow-hidden fade-enter">
+                             <div className="bg-[#2873b3] text-white px-5 py-3 flex justify-between items-center">
+                               <span className="font-bold text-lg tracking-wide">體況建檔</span>
+                               <button 
+                                 disabled={isCompleted}
+                                 onClick={() => setIsAddModalOpen(true)}
+                                 className={`px-5 py-1.5 rounded-full font-bold text-sm flex items-center gap-2 shadow-sm transition-colors ${isCompleted ? 'bg-gray-300 text-gray-500 cursor-not-allowed' : 'bg-white text-[#2873b3] hover:bg-gray-100'}`}
+                               >
+                                 <i className="fas fa-plus text-base leading-none"></i> 新增建檔
+                               </button>
+                             </div>
+                             {renderGroupTable(conditionGroups, "目前無體況建檔紀錄")}
+                           </div>
+                         </div>
+                       </div>
+
+                    </div>
+                  </div>
+                )}
+
+                {step === 2 && (
+                  <div>
+                    {renderPolicyScoreTable()}
+                    {renderDiseaseScoringTable()}
+                  </div>
+                )}
+              </div>
+            </div>
+          );
+        }
+
+        // ==========================================
+        // 啟動 React (包覆 Error Boundary)
+        // ==========================================
+        try {
+            const root = ReactDOM.createRoot(document.getElementById('root'));
+            root.render(
+                <ErrorBoundary>
+                    <UnderwritingApp />
+                </ErrorBoundary>
+            );
+        } catch (error) {
+            console.error("React 啟動失敗:", error);
+            document.getElementById('root').innerHTML = `
+                <div style="padding: 40px; color: red; font-family: sans-serif; text-align: center;">
+                    <h1><i class="fas fa-times-circle"></i> 系統啟動失敗</h1>
+                    <p>${error.message}</p>
+                </div>
+            `;
+        }
+    </script>
+</body>
+</html>
